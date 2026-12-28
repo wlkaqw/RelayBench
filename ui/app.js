@@ -6,6 +6,10 @@ const STATE = {
   runs: [],
   historyFilter: "",
   inspectingRunId: null,
+  benchResults: [],
+  benchInspectingId: null,
+  benchInspectorTab: "diag",
+  historyInspectorTab: "diag",
   blindPrompts: [],
   blindHistory: [],
   preset: "quick",
@@ -127,6 +131,153 @@ function renderSafeMarkdown(raw) {
   return html || `<p class="muted">（空输出）</p>`;
 }
 
+// ---------------- Shared Oscilloscope Diagnostics Renderer ----------------
+
+function renderRunInspectorHTML(r) {
+  if (!r) {
+    return `
+      <div class="inspector-empty">
+        <div class="mono inspector-kicker">OSCILLOSCOPE INSPECTOR</div>
+        <div class="inspector-empty-title">点选左侧任一实测样本</div>
+        <p>此处将展示多轮粘滞缓存阶梯图、标价与实付账单溢价拆解，以及防偷换协议逐项核验。</p>
+      </div>`;
+  }
+
+  const s = r.summary || {};
+  const d = r.details || {};
+  const c = s.cost_estimate || {};
+  const sym = c.currency === "USD" ? "$" : "¥";
+  const score = Number(s.overall_score || 0);
+  const scoreColor = score >= 85 ? "var(--pass)" : (score < 60 ? "var(--fail)" : "var(--accent)");
+  const rounds = Array.isArray(s.cache_rounds) ? s.cache_rounds : [];
+
+  const premPct = c.has_price && c.ideal_100m > 0
+    ? Math.round((c.effective_100m - c.ideal_100m) / c.ideal_100m * 100)
+    : 0;
+
+  // 单一陶土朱橙实底反白告警峰值：仅在掉缓存或协议异常时触发
+  let alertHtml = "";
+  if (s.cache_status === "FLAKY" || s.cache_status === "NO_CACHE") {
+    const dropIdx = rounds.findIndex((pct, idx) => idx > 0 && pct < 35);
+    const dropDesc = dropIdx > 0
+      ? `第 ${dropIdx + 1} 轮前缀缓存骤降至 ${Math.round(rounds[dropIdx])}%，疑似上游号池轮换切号`
+      : `多轮前缀缓存均值仅 ${s.cache_avg_hit ?? 0}%，无法稳定复用上下文`;
+    const premMsg = premPct > 5 ? ` · 每亿 Token 实付溢价 +${premPct}%` : "";
+    alertHtml = `
+      <div class="diag-alert-strip">
+        <strong>CACHE ANOMALY · ${esc(s.cache_status)}</strong>
+        ${esc(dropDesc)}${esc(premMsg)}
+      </div>`;
+  } else if (s.spoof_status && !s.spoof_status.startsWith("PASS") && s.spoof_status !== "SKIP") {
+    alertHtml = `
+      <div class="diag-alert-strip">
+        <strong>PROTOCOL / SPOOF WARNING</strong>
+        ${esc((d.spoof?.warnings || []).join("；") || "返回协议或模型标识存在异常")}
+      </div>`;
+  }
+
+  // 瑞士刻度示波缓存阶梯柱
+  let oscHtml = "";
+  if (rounds.length) {
+    const cols = rounds.map((pct, i) => {
+      const p = Math.max(0, Math.min(100, Math.round(pct)));
+      const barH = Math.max(6, Math.round((p / 100) * 60));
+      const cls = i === 0 ? "" : (p >= 80 ? "hi" : (p >= 35 ? "mid" : "lo"));
+      const txtCls = i > 0 && p < 35 ? "style=\"color:var(--accent)\"" : "";
+      return `
+        <div class="osc-col">
+          <span class="osc-pct mono" ${txtCls}>${p}%</span>
+          <span class="osc-bar ${cls}" style="height:${barH}px"></span>
+        </div>`;
+    }).join("");
+    const labels = rounds.map((pct, i) => {
+      if (i === 0) return `<span>T1 WRITE</span>`;
+      return `<span>T${i + 1} ${pct >= 80 ? "HIT" : (pct < 35 ? "DROP" : "PART")}</span>`;
+    }).join("");
+    oscHtml = `
+      <div class="osc-section">
+        <div class="osc-head mono">
+          <span class="muted">STICKY CACHE CURVE · 均值 ${s.cache_avg_hit != null ? fmtNum(s.cache_avg_hit, 1) + "%" : "-"}</span>
+          ${statusTag(s.cache_status)}
+        </div>
+        <div class="osc-bars">${cols}</div>
+        <div class="osc-labels mono">${labels}</div>
+      </div>`;
+  }
+
+  // 标价理论 vs 实测账单
+  const billHtml = c.has_price
+    ? `
+      <div class="bill-strip">
+        <div>
+          <div class="mono sub-inline">REAL BILL / 100M TOKENS</div>
+          <div class="bill-main mono">${sym}${fmtNum(c.effective_100m, 2)}</div>
+        </div>
+        <div class="mono" style="text-align:right;font-size:var(--fs-xs);">
+          <div class="muted">理论标价 ${sym}${fmtNum(c.ideal_100m, 2)}</div>
+          <div class="${premPct > 15 ? "bill-prem" : "muted"}">${premPct > 0 ? `+${premPct}% 掉缓存溢价` : "零缓存损耗"}</div>
+        </div>
+      </div>`
+    : `
+      <div class="bill-strip">
+        <span class="mono sub-inline">REAL BILL / 100M TOKENS</span>
+        <span class="muted" style="font-size:var(--fs-xs);">未配置单价，可在 01 站点库补充</span>
+      </div>`;
+
+  const spoofNote = (d.spoof?.warnings || []).length
+    ? d.spoof.warnings.join("；")
+    : (d.audit?.spoof_note || "协议与返回 ID 校验一致");
+  const needleDesc = Array.isArray(d.needle) && d.needle.length
+    ? d.needle.map((n) => `${n.tier_k}K ${n.matched ? "PASS" : "FAIL"} (${n.elapsed}s)`).join(" / ")
+    : (s.needle_status || "未运行");
+  const returnedModel = s.returned_model || d.speed?.model_returned || r.model || "-";
+  const respId = s.response_id || d.speed?.response_id || "-";
+
+  return `
+    <div class="diag-top">
+      <div>
+        <div class="mono inspector-kicker">${esc(PROTO_LABELS[r.protocol] || r.protocol)} · ${esc(PROXY_LABELS[r.proxy_mode] || r.proxy_mode || "-")}</div>
+        <div class="diag-station">${esc(r.profile_name)}</div>
+        <div class="sub-meta">${esc(r.model)}</div>
+      </div>
+      <div class="diag-score-box">
+        <div class="diag-score-num mono" style="color:${scoreColor}">${score}</div>
+        <div class="sub-meta">/ 100 分</div>
+      </div>
+    </div>
+    ${alertHtml}
+    ${oscHtml}
+    ${billHtml}
+    <ul class="kv-list">
+      <li><span class="kv-key">首字 / 流式吞吐</span><span class="kv-val mono">${fmtNum(s.ttfb, 2)}s · ${fmtNum(s.tps, 1)} t/s</span></li>
+      <li><span class="kv-key">Tool / 并发稳定性</span><span class="kv-val mono">${esc(s.tool_status || "-")} · ${esc(s.concurrency_status || "-")}</span></li>
+      <li><span class="kv-key">协议与防伪校验</span><span class="kv-val">${esc(spoofNote)}</span></li>
+      <li><span class="kv-key">推理链 / 逻辑陷阱</span><span class="kv-val mono">${esc(s.reasoning_status || d.audit?.reasoning_status || "-")} · ${esc(s.logic_status || "-")}</span></li>
+      <li><span class="kv-key">长文捞针 / Agentic</span><span class="kv-val mono">${esc(needleDesc)} · ${esc(s.agentic_status || "-")}</span></li>
+      <li><span class="kv-key">实返模型 / Resp ID</span><span class="kv-val mono">${esc(returnedModel)} · ${esc(String(respId).slice(0, 22))}</span></li>
+    </ul>
+    ${d.note ? `<div class="diag-note">${esc(d.note)}</div>` : ""}
+  `;
+}
+
+function setInspectorTab(scope, tab) {
+  if (scope === "bench") {
+    STATE.benchInspectorTab = tab;
+    document.getElementById("benchDiagPanel").classList.toggle("hidden", tab !== "diag");
+    document.getElementById("benchLogsPanel").classList.toggle("hidden", tab !== "logs");
+    document.getElementById("benchJsonPanel").classList.toggle("hidden", tab !== "json");
+  } else {
+    STATE.historyInspectorTab = tab;
+    document.getElementById("historyDiagPanel").classList.toggle("hidden", tab !== "diag");
+    document.getElementById("historyJsonPanel").classList.toggle("hidden", tab !== "json");
+  }
+  document.querySelectorAll(`.itab[data-scope="${scope}"]`).forEach((b) => {
+    const act = b.dataset.tab === tab;
+    b.classList.toggle("active", act);
+    b.setAttribute("aria-selected", String(act));
+  });
+}
+
 // ---------------- Navigation & Dynamic Header ----------------
 
 function updateHeaderContext() {
@@ -137,16 +288,16 @@ function updateHeaderContext() {
   const todoCnt = STATE.profiles.length - readyCnt;
 
   if (v === "profiles") {
-    pill.textContent = `${STATE.profiles.length} 个配置 · ${readyCnt} 就绪 / ${todoCnt} 待填 Key`;
+    pill.textContent = `${STATE.profiles.length} 配置 · ${readyCnt} 就绪 / ${todoCnt} 待填 Key`;
   } else if (v === "bench") {
     const checked = document.querySelectorAll(".bench-prof-chk:checked").length;
     pill.textContent = `已选 ${checked} 站 · ${PROXY_LABELS[STATE.settings.proxy_mode || "system"]}`;
   } else if (v === "blind") {
-    pill.textContent = `历史已盲测 ${STATE.blindHistory.length} 场`;
+    pill.textContent = `累计盲测 ${STATE.blindHistory.length} 场`;
   } else if (v === "history") {
     pill.textContent = STATE.historyFilter
       ? `筛选「${STATE.historyFilter}」命中 ${STATE.runs.length} 条`
-      : `本地累计 ${STATE.runs.length} 条体检样本`;
+      : `本地存档 ${STATE.runs.length} 条样本`;
   }
 }
 
@@ -178,10 +329,16 @@ function renderSettings() {
   customInput.value = s.custom_proxy || "http://127.0.0.1:7897";
   customInput.classList.toggle("hidden", mode !== "custom");
   document.getElementById("saveProxyBtn").classList.toggle("hidden", mode !== "custom");
-  const dbEl = document.getElementById("dbPathLabel");
+
   const fullPath = s.db_path || "data/relaybench.db";
-  dbEl.textContent = fullPath.split(/[\\/]/).slice(-2).join("\\");
-  dbEl.title = fullPath;
+  const shortPath = fullPath.split(/[\\/]/).slice(-2).join("\\");
+  const railBadge = document.getElementById("dbPathLabel");
+  if (railBadge) railBadge.title = `Windows DPAPI 本机密钥加密 · ${fullPath}`;
+  const dpapiNote = document.getElementById("dpapiStatusNote");
+  if (dpapiNote) {
+    dpapiNote.textContent = `DPAPI 加密 · ${shortPath}`;
+    dpapiNote.title = fullPath;
+  }
   applyTheme(s.theme_mode || "auto");
 }
 
@@ -218,7 +375,6 @@ function openEditorDrawer(mode = "new") {
   cancelBtn.textContent = "取消编辑";
   cancelBtn.dataset.armed = "0";
   cancelBtn.classList.remove("confirming");
-  // 重置 Key 明文切换
   document.getElementById("pfApiKey").type = "password";
   document.getElementById("toggleKeyVisBtn").textContent = "显示";
   STATE.formInitialSnapshot = getFormSnapshot();
@@ -367,7 +523,7 @@ function renderProfiles() {
     }).join("");
   }
 
-  // 同步视图 02 选站清单（就绪置顶）
+  // 同步视图 02 选站清单
   const prevChecked = new Set([...document.querySelectorAll(".bench-prof-chk:checked")].map((c) => Number(c.value)));
   const chkWrap = document.getElementById("benchProfileList");
   if (!ordered.length) {
@@ -380,7 +536,7 @@ function renderProfiles() {
       return `
         <label class="profile-chk-item ${phCls}">
           <input type="checkbox" class="bench-prof-chk" value="${p.id}" data-placeholder="${p.is_placeholder ? 1 : 0}" ${checkedAttr} />
-          <div>
+          <div style="min-width:0;">
             <strong>${esc(p.name)}${badge}</strong>
             <small>${esc(PROTO_LABELS[p.protocol] || p.protocol)} · ${esc(p.model)}</small>
           </div>
@@ -425,7 +581,17 @@ function armDeleteButton(btn, onConfirm) {
   }, 3000);
 }
 
-// ---------------- View 02: Benchmark Estimator, Presets & Visual Matrix ----------------
+// ---------------- View 02: Benchmark Workbench & Master-Detail Inspector ----------------
+
+function toggleConfigTray(forceCollapsed) {
+  const tray = document.getElementById("benchConfigTray");
+  const btn = document.getElementById("toggleConfigBtn");
+  const collapsed = typeof forceCollapsed === "boolean"
+    ? tray.classList.toggle("collapsed", forceCollapsed)
+    : tray.classList.toggle("collapsed");
+  btn.setAttribute("aria-expanded", String(!collapsed));
+  btn.textContent = collapsed ? "展开选站与模块 ▾" : "收起选站与模块 ▴";
+}
 
 function readBenchOptions() {
   const tiers = [...document.querySelectorAll(".needle-chk:checked")].map((c) => Number(c.value));
@@ -487,7 +653,7 @@ function updateBenchCostPreview() {
   if (opt.agentic_loop) parts.push("Agentic闭环");
   if (opt.needle_tiers.length) parts.push(`捞针 ${opt.needle_tiers.join("/")}K`);
   const desc = parts.length ? parts.join(" · ") : "未勾选任何模块";
-  summaryEl.textContent = `当前模块：${desc}`;
+  summaryEl.textContent = desc;
   compactMod.textContent = desc;
 
   const startBtn = document.getElementById("startBenchBtn");
@@ -495,7 +661,7 @@ function updateBenchCostPreview() {
   const running = Boolean(STATE.benchPollTimer);
 
   if (!checkedIds.length || !parts.length) {
-    preview.textContent = !checkedIds.length ? "请勾选左侧待测站点" : "请至少勾选一个体检模块";
+    preview.textContent = !checkedIds.length ? "请勾选待测站点" : "请至少勾选一个模块";
     preview.classList.remove("warn");
     if (!running) startBtn.disabled = true;
     startBtn.dataset.needConfirm = "0";
@@ -520,10 +686,10 @@ function updateBenchCostPreview() {
   startBtn.dataset.phCount = String(placeholderWarn);
 
   if (placeholderWarn > 0) {
-    preview.textContent = `包含 ${placeholderWarn} 个待填 Key 站 · 预计 ~${tokK}K tok / ¥${totalRmb.toFixed(3)}`;
+    preview.textContent = `含 ${placeholderWarn} 个待填 Key 站 · ~${tokK}K tok · 预估 ¥${totalRmb.toFixed(3)}`;
     preview.classList.add("warn");
   } else {
-    preview.textContent = `已选 ${checkedIds.length} 站 · 约 ~${tokK}K tok · 预估 ¥${totalRmb.toFixed(3)}`;
+    preview.textContent = `已选 ${checkedIds.length} 站 · ~${tokK}K tok · 预估 ¥${totalRmb.toFixed(3)}`;
     preview.classList.toggle("warn", totalRmb >= 1.0);
   }
   updateHeaderContext();
@@ -606,41 +772,61 @@ function renderAuditStack(spoof, logic) {
   return `<div class="badge-stack">${statusTag(spoof, "防伪")}${statusTag(logic, "逻辑")}</div>`;
 }
 
+function selectBenchRun(id, switchToDiag = true) {
+  STATE.benchInspectingId = id;
+  const r = STATE.benchResults.find((x) => x.id === id) || null;
+  document.getElementById("benchDiagPanel").innerHTML = renderRunInspectorHTML(r);
+  document.getElementById("benchJsonBox").textContent = r
+    ? JSON.stringify({ summary: r.summary, details: r.details }, null, 2)
+    : "尚无选中记录的 JSON 详情";
+  document.querySelectorAll("#benchResultsBody tr[data-run-id]").forEach((tr) => {
+    tr.classList.toggle("selected-row", Number(tr.dataset.runId) === id);
+  });
+  if (switchToDiag && r) setInspectorTab("bench", "diag");
+}
+
 function renderBenchResults(results) {
+  STATE.benchResults = results || [];
   const tbody = document.getElementById("benchResultsBody");
   const exportBtn = document.getElementById("exportCurrentBtn");
-  if (!results || !results.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">暂无结果</td></tr>`;
+  if (!STATE.benchResults.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">勾选上方就绪站点并点击「开始批量体检」，点击任一结果行即可在右侧展开完整示波诊断、并发与防伪逐项核验</td></tr>`;
     exportBtn.disabled = true;
+    selectBenchRun(null, false);
     return;
   }
-  STATE.currentBatchRunIds = results.map((r) => r.id);
+  STATE.currentBatchRunIds = STATE.benchResults.map((r) => r.id);
   exportBtn.disabled = false;
-  const bestScore = Math.max(...results.map((r) => (r.summary || {}).overall_score || 0));
+  const bestScore = Math.max(...STATE.benchResults.map((r) => (r.summary || {}).overall_score || 0));
 
-  tbody.innerHTML = results.map((r) => {
+  if (!STATE.benchResults.some((x) => x.id === STATE.benchInspectingId)) {
+    const flaky = STATE.benchResults.find((x) => x.summary?.cache_status === "FLAKY" || x.summary?.cache_status === "NO_CACHE");
+    STATE.benchInspectingId = (flaky || STATE.benchResults[0]).id;
+  }
+
+  tbody.innerHTML = STATE.benchResults.map((r) => {
     const s = r.summary || {};
     const c = s.cost_estimate || {};
     const sym = c.currency === "USD" ? "$" : "¥";
     let costHtml = `<span class="muted">未填</span>`;
     if (c.has_price) {
       const prem = c.ideal_100m > 0 ? Math.round((c.effective_100m - c.ideal_100m) / c.ideal_100m * 100) : 0;
-      const premTxt = prem > 5 ? ` · +${prem}%溢价` : "";
-      costHtml = `<strong>${sym}${fmtNum(c.effective_100m, 2)}</strong><div class="sub-meta">理想 ${sym}${fmtNum(c.ideal_100m, 2)}${premTxt}</div>`;
+      const premTxt = prem > 5 ? ` · +${prem}%` : "";
+      costHtml = `<strong>${sym}${fmtNum(c.effective_100m, 2)}</strong><div class="sub-meta">理论 ${sym}${fmtNum(c.ideal_100m, 2)}${premTxt}</div>`;
     }
-    const isBest = results.length > 1 && (s.overall_score || 0) === bestScore;
+    const isBest = STATE.benchResults.length > 1 && (s.overall_score || 0) === bestScore;
+    const isSel = r.id === STATE.benchInspectingId;
     return `
-      <tr class="${isBest ? "best-row" : ""}">
-        <td class="col-station"><strong>${esc(r.profile_name)}</strong>${isBest ? " " + tagHtml("最优", "accent") : ""}<div class="sub-meta">${esc(r.model)}</div></td>
+      <tr class="clickable-row ${isBest ? "best-row" : ""} ${isSel ? "selected-row" : ""}" data-run-id="${r.id}">
+        <td class="col-station"><strong>${esc(r.profile_name)}</strong>${isBest ? " " + tagHtml("榜首", "accent") : ""}<div class="sub-meta">${esc(r.model)}</div></td>
         <td class="num">${renderScoreBar(s.overall_score)}</td>
-        <td class="num nowrap">${s.ttfb != null ? fmtNum(s.ttfb, 2) + "s" : "-"} / ${s.tps != null ? fmtNum(s.tps, 1) + " t/s" : "-"}</td>
+        <td class="num nowrap">${s.ttfb != null ? fmtNum(s.ttfb, 2) + "s" : "-"} / ${s.tps != null ? fmtNum(s.tps, 1) : "-"}</td>
         <td>${renderCacheMicroBars(s.cache_rounds, s.cache_status)}</td>
-        <td>${statusTag(s.tool_status)}<div class="sub-meta">${esc(s.concurrency_status)}</div></td>
-        <td>${renderAuditStack(s.spoof_status, s.logic_status)}</td>
-        <td><div class="badge-stack">${statusTag(s.needle_status)}${statusTag(s.agentic_status)}</div></td>
         <td class="num nowrap">${costHtml}</td>
       </tr>`;
   }).join("");
+
+  selectBenchRun(STATE.benchInspectingId, false);
 }
 
 async function pollBenchmark() {
@@ -675,6 +861,9 @@ async function pollBenchmark() {
       updateBenchCostPreview();
       STATE.runs = await api().list_runs(STATE.historyFilter);
       renderHistory();
+      if (results.length) {
+        selectBenchRun(STATE.benchInspectingId || results[0].id, true);
+      }
       if (st.error) showToast(`体检异常：${st.error}`, true);
       else if (st.cancelled) showToast("已安全中止批量体检，已完成站点已保留");
       else showToast("批量体检完成，结果已保存到本地历史档案");
@@ -800,49 +989,59 @@ async function pollBlind() {
   }
 }
 
-// ---------------- View 04: KPI Strip, Accessible Sorting & Structured Detail ----------------
+// ---------------- View 04: Charcoal KPI Band & Master-Detail Audit Ledger ----------------
 
 function renderHistoryKpis() {
   const strip = document.getElementById("historyKpiStrip");
   if (!STATE.runs.length) {
     const sub = STATE.historyFilter ? `筛选「${STATE.historyFilter}」无匹配` : "等待首次体检";
     strip.innerHTML = `
-      <div class="kpi-cell"><div class="kpi-label">历史最高综合分</div><div class="kpi-value">-</div><div class="kpi-sub">${esc(sub)}</div></div>
-      <div class="kpi-cell"><div class="kpi-label">最低实测每亿成本</div><div class="kpi-value">-</div><div class="kpi-sub">按统一人民币折算</div></div>
-      <div class="kpi-cell"><div class="kpi-label">实测峰值吞吐</div><div class="kpi-value">-</div><div class="kpi-sub">-</div></div>
-      <div class="kpi-cell"><div class="kpi-label">当前样本数</div><div class="kpi-value">0</div><div class="kpi-sub">SQLite 便携库</div></div>`;
+      <div class="kpi-cell"><div class="kpi-label">TOP SCORE · 最高综合分</div><div class="kpi-value">-</div><div class="kpi-sub">${esc(sub)}</div></div>
+      <div class="kpi-cell"><div class="kpi-label">MIN REAL BILL · 最低每亿</div><div class="kpi-value">-</div><div class="kpi-sub">统一人民币折算</div></div>
+      <div class="kpi-cell"><div class="kpi-label">PEAK SPEED · 峰值吞吐</div><div class="kpi-value">-</div><div class="kpi-sub">-</div></div>
+      <div class="kpi-cell"><div class="kpi-label">CACHE ANOMALY · 掉缓存预警</div><div class="kpi-value">0 条</div><div class="kpi-sub">SQLite 便携档案</div></div>`;
     return;
   }
+
   const bestScoreRun = [...STATE.runs].sort((a, b) => ((b.summary?.overall_score || 0) - (a.summary?.overall_score || 0)))[0];
   const pricedRuns = STATE.runs.filter((r) => r.summary?.cost_estimate?.has_price);
   const cheapestRun = pricedRuns.length
     ? [...pricedRuns].sort((a, b) => costToRmb(a.summary.cost_estimate) - costToRmb(b.summary.cost_estimate))[0]
     : null;
   const fastestRun = [...STATE.runs].sort((a, b) => ((b.summary?.tps || 0) - (a.summary?.tps || 0)))[0];
+  const flakyRuns = STATE.runs.filter((r) => {
+    const st = r.summary?.cache_status || "";
+    return st === "FLAKY" || st === "NO_CACHE";
+  });
 
   const cheapVal = cheapestRun
     ? `${cheapestRun.summary.cost_estimate.currency === "USD" ? "$" : "¥"}${fmtNum(cheapestRun.summary.cost_estimate.effective_100m, 2)}`
     : "-";
+  const anomalyVal = flakyRuns.length ? `${flakyRuns.length} 条异常` : `${STATE.runs.length} 条全绿`;
+  const anomalySub = flakyRuns.length
+    ? `${flakyRuns[0].profile_name} · 覆盖 ${new Set(STATE.runs.map((r) => r.profile_name)).size} 站`
+    : `覆盖 ${new Set(STATE.runs.map((r) => r.profile_name)).size} 个中转配置`;
+
   strip.innerHTML = `
-    <div class="kpi-cell kpi-peak">
-      <div class="kpi-label">最高综合分${STATE.historyFilter ? "（筛选内）" : ""}</div>
-      <div class="kpi-value">${bestScoreRun.summary?.overall_score ?? 0} / 100</div>
+    <div class="kpi-cell">
+      <div class="kpi-label">TOP SCORE · 最高综合分</div>
+      <div class="kpi-value">${bestScoreRun.summary?.overall_score ?? 0} <span style="font-size:14px;opacity:0.65">/ 100</span></div>
       <div class="kpi-sub">${esc(bestScoreRun.profile_name)} · ${esc(bestScoreRun.model)}</div>
     </div>
     <div class="kpi-cell">
-      <div class="kpi-label">最低实测每亿成本</div>
+      <div class="kpi-label">MIN REAL BILL · 最低每亿实付</div>
       <div class="kpi-value">${cheapVal}</div>
       <div class="kpi-sub">${cheapestRun ? esc(cheapestRun.profile_name) : "请补充站点单价"}</div>
     </div>
     <div class="kpi-cell">
-      <div class="kpi-label">实测峰值吞吐</div>
-      <div class="kpi-value">${fmtNum(fastestRun.summary?.tps, 1)} t/s</div>
+      <div class="kpi-label">PEAK SPEED · 实测峰值吞吐</div>
+      <div class="kpi-value">${fmtNum(fastestRun.summary?.tps, 1)} <span style="font-size:14px;opacity:0.65">t/s</span></div>
       <div class="kpi-sub">${esc(fastestRun.profile_name)} · TTFB ${fmtNum(fastestRun.summary?.ttfb, 2)}s</div>
     </div>
     <div class="kpi-cell">
-      <div class="kpi-label">当前样本数</div>
-      <div class="kpi-value">${STATE.runs.length} 条</div>
-      <div class="kpi-sub">覆盖 ${new Set(STATE.runs.map((r) => r.profile_name)).size} 个中转配置</div>
+      <div class="kpi-label">CACHE ANOMALY · 掉缓存预警</div>
+      <div class="kpi-value ${flakyRuns.length ? "alert-val" : ""}">${anomalyVal}</div>
+      <div class="kpi-sub">${esc(anomalySub)}</div>
     </div>`;
 }
 
@@ -880,105 +1079,64 @@ function sortRunsList(list) {
   return [...list].sort((a, b) => asc ? getVal(a) - getVal(b) : getVal(b) - getVal(a));
 }
 
+function showRunDetail(id) {
+  const r = STATE.runs.find((x) => x.id === id) || null;
+  STATE.inspectingRunId = r ? r.id : null;
+  document.getElementById("historyDiagPanel").innerHTML = renderRunInspectorHTML(r);
+  document.getElementById("historyJsonBox").textContent = r
+    ? JSON.stringify({ summary: r.summary, details: r.details }, null, 2)
+    : "尚无选中记录";
+  document.getElementById("historyInspectTime").textContent = r ? fmtTime(r.created_at) : "-";
+  document.querySelectorAll("#historyTableBody tr[data-run-id]").forEach((tr) => {
+    tr.classList.toggle("selected-row", r && Number(tr.dataset.runId) === r.id);
+  });
+}
+
 function renderHistory() {
   renderHistoryKpis();
   updateSortIndicators();
   const tbody = document.getElementById("historyTableBody");
   if (!STATE.runs.length) {
     tbody.innerHTML = STATE.historyFilter
-      ? `<tr><td colspan="10" class="empty-cell">未找到包含「${esc(STATE.historyFilter)}」的站点或模型记录 <button type="button" class="btn-link" data-action="clear-filter">清空筛选</button></td></tr>`
-      : `<tr><td colspan="10" class="empty-cell">暂无历史体检记录</td></tr>`;
+      ? `<tr><td colspan="8" class="empty-cell">未找到包含「${esc(STATE.historyFilter)}」的站点或模型记录 <button type="button" class="btn-link" data-action="clear-filter">清空筛选</button></td></tr>`
+      : `<tr><td colspan="8" class="empty-cell">暂无历史体检记录</td></tr>`;
+    showRunDetail(null);
     updateHistoryExportButton();
     updateHeaderContext();
     return;
   }
+
   const sorted = sortRunsList(STATE.runs);
+  if (!STATE.runs.some((x) => x.id === STATE.inspectingRunId)) {
+    STATE.inspectingRunId = sorted[0].id;
+  }
+
   tbody.innerHTML = sorted.map((r) => {
     const s = r.summary || {};
     const c = s.cost_estimate || {};
     const sym = c.currency === "USD" ? "$" : "¥";
     const costTxt = c.has_price ? `${sym}${fmtNum(c.effective_100m, 2)}` : "-";
-    const rowCls = STATE.inspectingRunId === r.id ? "editing-row" : "";
+    const rowCls = STATE.inspectingRunId === r.id ? "selected-row" : "";
     return `
-      <tr class="${rowCls}">
+      <tr class="clickable-row ${rowCls}" data-run-id="${r.id}">
         <td><input type="checkbox" class="hist-chk" value="${r.id}" aria-label="勾选记录 ${esc(r.profile_name)}" /></td>
-        <td class="mono muted nowrap">${fmtTime(r.created_at)}</td>
+        <td class="mono muted nowrap">${fmtTime(r.created_at).replace(" ", "<br/>")}</td>
         <td class="col-station"><strong>${esc(r.profile_name)}</strong><div class="sub-meta">${esc(r.model)}</div></td>
-        <td class="muted nowrap">${esc(PROXY_LABELS[r.proxy_mode] || r.proxy_mode)}</td>
         <td class="num">${renderScoreBar(s.overall_score)}</td>
-        <td class="num nowrap">${s.ttfb != null ? fmtNum(s.ttfb, 2) + "s" : "-"} / ${s.tps != null ? fmtNum(s.tps, 1) + " t/s" : "-"}</td>
+        <td class="num nowrap">${s.ttfb != null ? fmtNum(s.ttfb, 2) + "s" : "-"} / ${s.tps != null ? fmtNum(s.tps, 1) : "-"}</td>
         <td>${renderCacheMicroBars(s.cache_rounds, s.cache_status)}</td>
-        <td>${renderAuditStack(s.spoof_status, s.logic_status)}</td>
         <td class="num nowrap"><strong>${costTxt}</strong></td>
         <td>
           <div class="action-cell">
-            <button type="button" class="btn-link" data-action="detail" data-id="${r.id}">明细</button>
             <button type="button" class="btn-danger-link" data-action="delete" data-id="${r.id}">删除</button>
           </div>
         </td>
       </tr>`;
   }).join("");
+
+  showRunDetail(STATE.inspectingRunId);
   updateHistoryExportButton();
   updateHeaderContext();
-}
-
-function showRunDetail(id) {
-  const r = STATE.runs.find((x) => x.id === id);
-  if (!r) return;
-  STATE.inspectingRunId = id;
-  renderHistory();
-  const s = r.summary || {};
-  const d = r.details || {};
-  const c = s.cost_estimate || {};
-  const sym = c.currency === "USD" ? "$" : "¥";
-
-  document.getElementById("detailTitle").textContent = `${r.profile_name} · ${r.model} (${fmtTime(r.created_at)})`;
-  const spoofWarns = (d.spoof?.warnings || []).length ? d.spoof.warnings.join("；") : "协议与返回 ID 校验一致";
-  const needleDesc = (d.needle || []).length
-    ? d.needle.map((n) => `${n.tier_k}K ${n.matched ? "PASS" : "FAIL"} (${n.elapsed}s)`).join(" / ")
-    : (s.needle_status || "未运行");
-
-  document.getElementById("detailStructured").innerHTML = `
-    <div class="detail-card">
-      <div class="detail-card-title">速度与并发</div>
-      <div class="detail-card-body mono">
-        TTFB：${fmtNum(s.ttfb, 2)}s ｜ 吞吐：${fmtNum(s.tps, 1)} t/s<br />
-        并发：${esc(s.concurrency_status)}<br />
-        返回模型：${esc(s.returned_model || r.model)}<br />
-        ID：${esc((s.response_id || "-").slice(0, 24))}
-      </div>
-    </div>
-    <div class="detail-card">
-      <div class="detail-card-title">粘滞缓存与真实成本</div>
-      <div class="detail-card-body mono">
-        曲线：${(s.cache_rounds || []).map((x) => x + "%").join(" → ") || "-"}<br />
-        均值：${s.cache_avg_hit != null ? s.cache_avg_hit + "%" : "-"} (${esc(s.cache_status)})<br />
-        每亿实测折算：${c.has_price ? sym + fmtNum(c.effective_100m, 2) + "（理想 " + sym + fmtNum(c.ideal_100m, 2) + "）" : "未配置单价"}
-      </div>
-    </div>
-    <div class="detail-card">
-      <div class="detail-card-title">防偷换审计与长上下文</div>
-      <div class="detail-card-body">
-        协议校验：${esc(spoofWarns)}<br />
-        思考链：${esc(s.reasoning_status)} ｜ 逻辑：${esc(s.logic_status)}<br />
-        长上下文：${esc(needleDesc)}<br />
-        ${d.note ? `<span class="muted">${esc(d.note)}</span>` : ""}
-      </div>
-    </div>`;
-
-  document.getElementById("detailJsonBox").textContent = JSON.stringify({ summary: s, details: d }, null, 2);
-  document.getElementById("detailJsonBox").classList.add("hidden");
-  document.getElementById("toggleRawJsonBtn").textContent = "查看原始 JSON";
-  const drawer = document.getElementById("detailDrawer");
-  drawer.classList.remove("hidden");
-  drawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  document.getElementById("closeDetailBtn").focus({ preventScroll: true });
-}
-
-function closeRunDetail() {
-  STATE.inspectingRunId = null;
-  document.getElementById("detailDrawer").classList.add("hidden");
-  renderHistory();
 }
 
 // ---------------- Event Bindings ----------------
@@ -988,7 +1146,12 @@ function bindEvents() {
     b.addEventListener("click", () => switchView(b.dataset.view));
   });
 
-  // 全局键盘快捷键：模态抽屉打开时拦截 Ctrl+1..4 避免穿透切视图
+  // 示波诊断切页（视图 02 & 04 共用）
+  document.querySelectorAll(".itab").forEach((b) => {
+    b.addEventListener("click", () => setInspectorTab(b.dataset.scope, b.dataset.tab));
+  });
+
+  // 全局键盘快捷键
   document.addEventListener("keydown", (e) => {
     if (e.ctrlKey && !e.shiftKey && !e.altKey) {
       if (e.key === "Enter") {
@@ -1008,7 +1171,6 @@ function bindEvents() {
       else if (e.key === "4") { e.preventDefault(); switchView("history"); }
     } else if (e.key === "Escape") {
       if (isDrawerOpen()) requestCloseEditorDrawer();
-      else if (!document.getElementById("detailDrawer").classList.contains("hidden")) closeRunDetail();
     }
   });
 
@@ -1056,7 +1218,7 @@ function bindEvents() {
     }
   });
 
-  // 视图 01：状态筛选胶囊 + 抽屉 + 表格委托
+  // 视图 01：筛选 + 抽屉 + 表格委托
   document.querySelectorAll("#profileFilterPills .pill-btn").forEach((b) => {
     b.addEventListener("click", () => {
       STATE.profileFilter = b.dataset.filter;
@@ -1088,11 +1250,9 @@ function bindEvents() {
     const btn = e.target.closest("button[data-action]");
     if (!btn) return;
     const id = Number(btn.dataset.id);
-    if (btn.dataset.action === "edit") {
-      loadProfileIntoForm(id, false);
-    } else if (btn.dataset.action === "clone") {
-      loadProfileIntoForm(id, true);
-    } else if (btn.dataset.action === "delete") {
+    if (btn.dataset.action === "edit") loadProfileIntoForm(id, false);
+    else if (btn.dataset.action === "clone") loadProfileIntoForm(id, true);
+    else if (btn.dataset.action === "delete") {
       armDeleteButton(btn, async () => {
         const res = await api().delete_profile(id);
         if (res.ok) {
@@ -1151,16 +1311,12 @@ function bindEvents() {
     }
   });
 
-  // 视图 02：预设同步、折叠栏、高耗二次门禁与中止
+  // 视图 02：预设、配置托盘、主从行点击、启动与中止
   document.querySelectorAll(".preset-btn").forEach((b) => {
     b.addEventListener("click", () => applyPreset(b.dataset.preset));
   });
 
-  document.getElementById("toggleConfigBtn").addEventListener("click", (e) => {
-    const layout = document.getElementById("benchLayout");
-    const collapsed = layout.classList.toggle("config-collapsed");
-    e.target.textContent = collapsed ? "展开配置栏" : "收起配置栏";
-  });
+  document.getElementById("toggleConfigBtn").addEventListener("click", () => toggleConfigTray());
 
   document.getElementById("toggleMethodHelpBtn").addEventListener("click", () => {
     document.getElementById("methodHelpBox").classList.toggle("hidden");
@@ -1189,6 +1345,12 @@ function bindEvents() {
     updateBenchCostPreview();
   });
 
+  document.getElementById("benchResultsBody").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-run-id]");
+    if (!tr) return;
+    selectBenchRun(Number(tr.dataset.runId), true);
+  });
+
   document.getElementById("startBenchBtn").addEventListener("click", async () => {
     const btn = document.getElementById("startBenchBtn");
     const ids = [...document.querySelectorAll(".bench-prof-chk:checked")].map((c) => Number(c.value));
@@ -1211,10 +1373,14 @@ function bindEvents() {
     }
     STATE.renderedLogCount = 0;
     STATE.renderedResultCount = 0;
+    STATE.benchResults = [];
+    STATE.benchInspectingId = null;
     document.getElementById("benchLogBox").textContent = "";
     btn.disabled = true;
     document.getElementById("stopBenchBtn").classList.remove("hidden");
-    document.getElementById("benchResultsBody").innerHTML = `<tr><td colspan="8" class="empty-cell">体检运行中，完成首个站点即实时渲染胜负矩阵...</td></tr>`;
+    toggleConfigTray(true);
+    setInspectorTab("bench", "logs");
+    document.getElementById("benchResultsBody").innerHTML = `<tr><td colspan="5" class="empty-cell">体检运行中，完成首个站点即实时渲染胜负矩阵...</td></tr>`;
     STATE.benchPollTimer = setInterval(pollBenchmark, 450);
   });
 
@@ -1230,7 +1396,7 @@ function bindEvents() {
     else showToast(res.error, true);
   });
 
-  // 视图 03：盲测竞技场（含平局与投票锁定）
+  // 视图 03：盲测竞技场
   document.getElementById("blindPresetSelect").addEventListener("change", (e) => {
     if (e.target.value === "custom") {
       document.getElementById("blindPromptInput").value = "";
@@ -1299,7 +1465,7 @@ function bindEvents() {
     });
   });
 
-  // 视图 04：历史筛选、键盘排序、结构化明细与导出
+  // 视图 04：筛选、排序、主从行点击、删除与导出
   async function runHistoryFilter() {
     const q = document.getElementById("historyFilterInput").value.trim();
     STATE.historyFilter = q;
@@ -1336,27 +1502,29 @@ function bindEvents() {
   });
 
   document.getElementById("historyTableBody").addEventListener("click", (e) => {
+    if (e.target.closest("input[type='checkbox']")) return;
     const btn = e.target.closest("button[data-action]");
-    if (!btn) return;
-    if (btn.dataset.action === "clear-filter") {
-      document.getElementById("historyFilterInput").value = "";
-      runHistoryFilter();
+    if (btn) {
+      if (btn.dataset.action === "clear-filter") {
+        document.getElementById("historyFilterInput").value = "";
+        runHistoryFilter();
+        return;
+      }
+      const id = Number(btn.dataset.id);
+      if (btn.dataset.action === "delete") {
+        armDeleteButton(btn, async () => {
+          const res = await api().delete_run(id);
+          if (res.ok) {
+            STATE.runs = await api().list_runs(STATE.historyFilter);
+            renderHistory();
+            showToast("历史记录已删除");
+          }
+        });
+      }
       return;
     }
-    const id = Number(btn.dataset.id);
-    if (btn.dataset.action === "detail") {
-      showRunDetail(id);
-    } else if (btn.dataset.action === "delete") {
-      armDeleteButton(btn, async () => {
-        const res = await api().delete_run(id);
-        if (res.ok) {
-          if (STATE.inspectingRunId === id) closeRunDetail();
-          STATE.runs = await api().list_runs(STATE.historyFilter);
-          renderHistory();
-          showToast("历史记录已删除");
-        }
-      });
-    }
+    const tr = e.target.closest("tr[data-run-id]");
+    if (tr) showRunDetail(Number(tr.dataset.runId));
   });
 
   document.getElementById("exportSelectedHistoryBtn").addEventListener("click", async () => {
@@ -1366,14 +1534,6 @@ function bindEvents() {
     if (res.ok) showToast(`已导出 Markdown 报告：${res.path}`, false, res.path);
     else showToast(res.error, true);
   });
-
-  document.getElementById("toggleRawJsonBtn").addEventListener("click", (e) => {
-    const box = document.getElementById("detailJsonBox");
-    const hidden = box.classList.toggle("hidden");
-    e.target.textContent = hidden ? "查看原始 JSON" : "隐藏原始 JSON";
-  });
-
-  document.getElementById("closeDetailBtn").addEventListener("click", closeRunDetail);
 }
 
 async function initApp() {

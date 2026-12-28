@@ -1,12 +1,15 @@
-# RelayBench
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/hero-light.png" />
+  <img alt="RelayBench — 本地大模型 API 中转站体检与防偷换审计仪" src="docs/hero-light.png" width="100%" />
+</picture>
 
-**面向大模型 API 中转站与多协议网关的 Windows 本地体检与防偷换审计桌面仪器。**
-
-[English](./README.md) | 简体中文
-
-[![Release](https://img.shields.io/github/v/release/wlkaqw/RelayBench?style=flat-square&color=b45309)](https://github.com/wlkaqw/RelayBench/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-166534?style=flat-square)](./LICENSE)
-[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-292925?style=flat-square)](#快速开始)
+<p align="center">
+  <a href="./README.md">English</a> · <strong>简体中文</strong> &nbsp;|&nbsp;
+  <a href="https://github.com/wlkaqw/RelayBench/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wlkaqw/RelayBench?style=flat-square&color=c94a22" /></a>
+  <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-166534?style=flat-square" /></a>
+  <a href="#快速开始"><img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Platform-Windows%2010%2F11-141413?style=flat-square" /></a>
+</p>
 
 ---
 
@@ -24,14 +27,17 @@
 
 ## 界面预览
 
-### 1. 站点与模型库（深炭夜间主题）
-![站点与模型库](docs/screenshots/01-profiles-dark.png)
+### 1. 站点与模型库（暖纸白主题 · 56px 包豪斯编号轨）
+![站点与模型库](docs/screenshots/01-profiles-light.png)
 
-### 2. 全面体检台与实时费用预估（浅暖纸白主题）
-![全面体检台](docs/screenshots/02-bench-light.png)
+### 2. 全面体检台：主从联动矩阵与常驻示波诊断面板
+![全面体检台](docs/screenshots/02-bench-workbench-light.png)
 
-### 3. 历史 KPI 摘要、统一汇率成本排行与结构化诊断
-![历史与报表](docs/screenshots/03-history-detail-dark.png)
+### 3. 左右分屏盲测竞技场（深炭夜间主题）
+![左右分屏盲测](docs/screenshots/03-blind-arena-dark.png)
+
+### 4. 历史 KPI 读数带与常驻审计裁定面板
+![历史与报表](docs/screenshots/04-history-audit-dark.png)
 
 ---
 

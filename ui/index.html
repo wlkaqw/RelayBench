@@ -3,85 +3,100 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RelayBench — 本地 API 中转站体检台</title>
+  <title>RelayBench — 本地 API 中转站体检仪</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="shell">
-    <!-- 左侧窄目录栏 -->
+    <!-- 左侧 56px 包豪斯极黑编号轨（释放 +158px 横向工作宽度） -->
     <aside class="rail" aria-label="主导航">
-      <div class="brand">
-        <div class="brand-name">RelayBench</div>
-        <div class="brand-sub">中转站本地基准仪器</div>
+      <div class="rail-brand" title="RelayBench · 本地 API 中转站体检与审计仪">
+        <svg class="rail-logo" viewBox="0 0 256 256" width="28" height="28" aria-hidden="true">
+          <rect x="0" y="0" width="256" height="256" rx="34" fill="#1E1D1B"/>
+          <rect x="40" y="40" width="176" height="12" fill="#C94A22"/>
+          <rect x="40" y="200" width="176" height="8" fill="#F5F3EE"/>
+          <rect x="48" y="144" width="40" height="46" fill="#7D786E"/>
+          <rect x="108" y="76" width="40" height="114" fill="#F5F3EE"/>
+          <rect x="168" y="106" width="40" height="84" fill="#C94A22"/>
+          <rect x="168" y="76" width="40" height="14" fill="#E26D47"/>
+        </svg>
+        <span class="rail-mark mono">RB</span>
       </div>
 
-      <nav class="nav" id="mainNav" aria-label="功能视图">
-        <button type="button" class="nav-item active" data-view="profiles" aria-current="page">
-          <span class="nav-num">01</span>
-          <span class="nav-label">站点与模型库</span>
-          <span class="nav-kbd mono">Ctrl+1</span>
+      <nav class="rail-nav" id="mainNav" aria-label="功能视图">
+        <button type="button" class="nav-item active" data-view="profiles" aria-current="page"
+                aria-label="01 站点与模型库 (Ctrl+1)" data-tooltip="01 站点与模型库 · Ctrl+1">
+          <span class="nav-num mono">01</span>
+          <span class="nav-short">站点</span>
         </button>
-        <button type="button" class="nav-item" data-view="bench">
-          <span class="nav-num">02</span>
-          <span class="nav-label">全面体检台</span>
-          <span class="nav-kbd mono">Ctrl+2</span>
+        <button type="button" class="nav-item" data-view="bench"
+                aria-label="02 全面体检台 (Ctrl+2)" data-tooltip="02 全面体检台 · Ctrl+2">
+          <span class="nav-num mono">02</span>
+          <span class="nav-short">体检</span>
         </button>
-        <button type="button" class="nav-item" data-view="blind">
-          <span class="nav-num">03</span>
-          <span class="nav-label">左右分屏盲测</span>
-          <span class="nav-kbd mono">Ctrl+3</span>
+        <button type="button" class="nav-item" data-view="blind"
+                aria-label="03 左右分屏盲测 (Ctrl+3)" data-tooltip="03 左右分屏盲测 · Ctrl+3">
+          <span class="nav-num mono">03</span>
+          <span class="nav-short">盲测</span>
         </button>
-        <button type="button" class="nav-item" data-view="history">
-          <span class="nav-num">04</span>
-          <span class="nav-label">历史与报表</span>
-          <span class="nav-kbd mono">Ctrl+4</span>
+        <button type="button" class="nav-item" data-view="history"
+                aria-label="04 历史与报表 (Ctrl+4)" data-tooltip="04 历史与报表 · Ctrl+4">
+          <span class="nav-num mono">04</span>
+          <span class="nav-short">历史</span>
         </button>
       </nav>
 
-      <div class="rail-footer">
-        <div class="theme-switcher">
-          <label for="themeModeSelect" class="meta-label">界面主题</label>
-          <select id="themeModeSelect" class="select-compact select-full">
-            <option value="auto">跟随系统</option>
-            <option value="light">浅暖纸白</option>
-            <option value="dark">深炭夜间</option>
-          </select>
-        </div>
-        <div class="storage-meta">
-          <div class="meta-label">本机密钥护盾</div>
-          <div class="meta-val">Windows DPAPI 加密</div>
-          <div class="meta-path" id="dbPathLabel" title="">SQLite 初始化中...</div>
+      <div class="rail-foot">
+        <div class="rail-badge mono" id="dbPathLabel" title="Windows DPAPI 本机密钥加密 · SQLite">
+          <span class="rail-dot" aria-hidden="true"></span>
+          <span>KEY</span>
         </div>
       </div>
     </aside>
 
     <!-- 右侧主工作区 -->
     <main class="main-col">
-      <!-- 顶部全局工具栏 -->
+      <!-- 极薄编辑风顶栏：品牌衬线字标 + 当前视图标题 + 代理与主题 -->
       <header class="topbar">
-        <div class="topbar-title-wrap">
+        <div class="topbar-left">
+          <span class="brand-wordmark">RelayBench</span>
+          <span class="topbar-sep" aria-hidden="true">/</span>
           <h1 class="page-headline" id="pageHeadline">站点与模型库</h1>
           <span class="headline-pill mono" id="pageContextPill">载入中...</span>
         </div>
-        <div class="proxy-bar">
-          <label for="proxyModeSelect" class="proxy-label">网络</label>
-          <select id="proxyModeSelect" class="select-compact">
-            <option value="system">系统代理</option>
-            <option value="direct">强制直连</option>
-            <option value="custom">自定义代理</option>
-          </select>
-          <input
-            id="customProxyInput"
-            aria-label="自定义代理地址"
-            class="input-compact mono hidden"
-            type="text"
-            placeholder="http://127.0.0.1:7897"
-          />
-          <button type="button" id="saveProxyBtn" class="btn-ghost-sm hidden">应用代理</button>
+
+        <div class="topbar-controls">
+          <div class="control-group">
+            <label for="proxyModeSelect" class="ctrl-label">网络</label>
+            <select id="proxyModeSelect" class="select-compact">
+              <option value="system">系统代理</option>
+              <option value="direct">强制直连</option>
+              <option value="custom">自定义代理</option>
+            </select>
+            <input
+              id="customProxyInput"
+              aria-label="自定义代理地址"
+              class="input-compact mono hidden"
+              type="text"
+              placeholder="http://127.0.0.1:7897"
+            />
+            <button type="button" id="saveProxyBtn" class="btn-ghost-sm hidden">应用</button>
+          </div>
+
+          <span class="ctrl-divider" aria-hidden="true"></span>
+
+          <div class="control-group">
+            <label for="themeModeSelect" class="ctrl-label">主题</label>
+            <select id="themeModeSelect" class="select-compact">
+              <option value="auto">跟随系统</option>
+              <option value="light">浅暖纸白</option>
+              <option value="dark">深炭夜间</option>
+            </select>
+          </div>
         </div>
       </header>
 
-      <!-- 全局反馈条（错误常驻可关闭；导出带打开目录） -->
+      <!-- 全局反馈条 -->
       <div class="toast hidden" id="toastBar" role="status" aria-live="polite">
         <span id="toastText"></span>
         <div class="toast-actions">
@@ -90,25 +105,28 @@
         </div>
       </div>
 
-      <!-- 视图 01：站点与模型库（全宽表格 + 按需侧滑编辑抽屉） -->
+      <!-- 视图 01：站点与模型库 -->
       <section class="view active" id="view-profiles" aria-label="站点与模型库">
         <div class="section-head">
           <div class="inline-action">
-            <h2 class="section-title">已配置站点（<span id="profileCount" class="mono">0</span>）</h2>
+            <h2 class="section-title">已配置站点 <span id="profileCount" class="mono muted-count">0</span></h2>
             <div class="filter-pills" id="profileFilterPills" role="group" aria-label="站点状态筛选">
               <button type="button" class="pill-btn active" data-filter="all" aria-pressed="true">全部</button>
               <button type="button" class="pill-btn" data-filter="ready" aria-pressed="false">就绪</button>
               <button type="button" class="pill-btn" data-filter="placeholder" aria-pressed="false">待填 Key</button>
             </div>
           </div>
-          <button type="button" id="newProfileBtn" class="btn-accent">+ 新建站点</button>
+          <div class="inline-action">
+            <span class="sub-inline mono dpapi-note" id="dpapiStatusNote">Windows DPAPI 本机加密</span>
+            <button type="button" id="newProfileBtn" class="btn-accent">+ 新建站点</button>
+          </div>
         </div>
 
-        <div class="table-wrap">
+        <div class="table-wrap ruled-table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width:88px;">状态</th>
+                <th style="width:92px;">状态</th>
                 <th>站点名称 / 接口地址</th>
                 <th>协议 · 模型</th>
                 <th>密钥尾号</th>
@@ -121,88 +139,83 @@
         </div>
       </section>
 
-      <!-- 视图 02：全面体检台 -->
+      <!-- 视图 02：全面体检台（炭黑总控读数带 + 可折叠配置托盘 + 主从联动示波工作台） -->
       <section class="view" id="view-bench" aria-label="全面体检台">
-        <!-- 精密仪器控制条（深色微抬升石板底 + 琥珀金顶部信号边 + 唯一琥珀金主 CTA） -->
-        <div class="command-banner">
-          <div class="banner-left">
+        <!-- 唯一实底反白峰值：仪器总控读数带 -->
+        <div class="command-band">
+          <div class="band-left">
             <div class="preset-group" id="presetGroup" role="group" aria-label="体检预设档位">
               <button type="button" class="preset-btn active" data-preset="quick" aria-pressed="true">快速省钱检</button>
               <button type="button" class="preset-btn" data-preset="deep" aria-pressed="false">深度全检</button>
               <button type="button" class="preset-btn" data-preset="custom" aria-pressed="false">自定义</button>
             </div>
+            <div class="band-sep" aria-hidden="true"></div>
             <div class="cost-preview mono" id="benchCostPreview">未勾选站点</div>
           </div>
-          <div class="banner-right">
+          <div class="band-right">
             <span class="banner-status mono" id="benchStatusText" aria-live="polite">就绪</span>
+            <button type="button" id="toggleConfigBtn" class="btn-band-ghost" aria-expanded="true">收起选站与模块 ▴</button>
             <button type="button" id="stopBenchBtn" class="btn-danger-solid hidden">中止体检</button>
             <button type="button" id="startBenchBtn" class="btn-accent" disabled>开始批量体检</button>
           </div>
         </div>
 
-        <!-- 顶部折叠工具条与口径说明 -->
-        <div class="bench-subbar">
-          <div class="inline-action">
-            <button type="button" id="toggleConfigBtn" class="btn-outline">收起配置栏</button>
-            <button type="button" id="toggleMethodHelpBtn" class="btn-ghost-sm">评分与折算口径说明</button>
-          </div>
-          <span class="sub-inline mono" id="benchPresetSummary"></span>
-        </div>
-
-        <div id="methodHelpBox" class="help-strip hidden">
-          <strong>评分权重（100 分）</strong>：流式吞吐 20 分（≥35 t/s 满分） · 粘滞缓存 25 分（均值 ≥80% PASS / 35–79% FLAKY / &lt;35% NO_CACHE） · Tool Calling 15 分 · 并发成功率 15 分 · 防偷换与逻辑陷阱 15 分 · 长上下文召回 10 分。<br />
-          <strong>实测折算每亿 Token 成本</strong>：按典型编码 Agent 构成（新输入 2M + 输出 2M + 缓存写 8M + 可复用上下文 88M），将实测掉缓存部分回落按普通输入单价计费，直观反映「低标价但常切号掉缓存」的真实账单。
-        </div>
-
-        <div class="bench-layout" id="benchLayout">
-          <!-- 左栏：勾选站点与模块 -->
-          <div class="bench-config" id="benchConfigPane">
-            <div class="block-head">
+        <!-- 轻量可折叠选站与模块配置托盘（收起后 100% 纵深让给主从示波工作台） -->
+        <div class="config-tray" id="benchConfigTray">
+          <div class="tray-col tray-stations">
+            <div class="tray-head">
               <h2 id="benchProfileHeading">1. 待测站点</h2>
               <button type="button" id="selectAllProfilesBtn" class="btn-ghost-sm">全选就绪</button>
             </div>
-            <div id="benchProfileList" class="check-list"></div>
+            <div id="benchProfileList" class="station-chip-grid"></div>
+          </div>
 
-            <div class="block-head mt-16">
-              <h2>2. 体检模块</h2>
-              <button type="button" id="toggleModulesBtn" class="btn-ghost-sm">展开微调</button>
+          <div class="tray-col tray-modules">
+            <div class="tray-head">
+              <h2>2. 体检模块与口径</h2>
+              <div class="inline-action">
+                <button type="button" id="toggleModulesBtn" class="btn-ghost-sm">展开微调</button>
+                <button type="button" id="toggleMethodHelpBtn" class="btn-ghost-sm">评分口径</button>
+              </div>
             </div>
-            <div id="modulesCompactSummary" class="compact-modules-summary"></div>
+            <div id="modulesCompactSummary" class="compact-modules-summary mono"></div>
             <div class="module-checks hidden" id="moduleChecksPanel">
-              <label class="chk-row" for="optSpeed">
-                <input type="checkbox" id="optSpeed" checked />
-                <span>流式 TTFB 与吞吐 (t/s)</span>
-              </label>
-              <div class="chk-row">
-                <label class="chk-inline" for="optCache">
-                  <input type="checkbox" id="optCache" checked />
-                  <span>粘滞缓存检测</span>
+              <div class="module-grid">
+                <label class="chk-row" for="optSpeed">
+                  <input type="checkbox" id="optSpeed" checked />
+                  <span>流式 TTFB 与吞吐</span>
                 </label>
-                <label class="inline-mini-label" for="optCacheRounds">轮数
-                  <input id="optCacheRounds" class="mini-num mono" type="number" min="2" max="7" value="3" />
+                <div class="chk-row">
+                  <label class="chk-inline" for="optCache">
+                    <input type="checkbox" id="optCache" checked />
+                    <span>粘滞缓存</span>
+                  </label>
+                  <label class="inline-mini-label" for="optCacheRounds">轮
+                    <input id="optCacheRounds" class="mini-num mono" type="number" min="2" max="7" value="3" />
+                  </label>
+                </div>
+                <label class="chk-row" for="optTool">
+                  <input type="checkbox" id="optTool" checked />
+                  <span>Tool Calling 嵌套</span>
+                </label>
+                <div class="chk-row">
+                  <label class="chk-inline" for="optConc">
+                    <input type="checkbox" id="optConc" checked />
+                    <span>并发压测</span>
+                  </label>
+                  <label class="inline-mini-label" for="optConcNum">路
+                    <input id="optConcNum" class="mini-num mono" type="number" min="2" max="10" value="5" />
+                  </label>
+                </div>
+                <label class="chk-row" for="optAudit">
+                  <input type="checkbox" id="optAudit" checked />
+                  <span>防偷换与逻辑审计</span>
+                </label>
+                <label class="chk-row" for="optAgentic">
+                  <input type="checkbox" id="optAgentic" />
+                  <span>Agentic 2 轮闭环</span>
                 </label>
               </div>
-              <label class="chk-row" for="optTool">
-                <input type="checkbox" id="optTool" checked />
-                <span>Tool Calling 嵌套参数</span>
-              </label>
-              <div class="chk-row">
-                <label class="chk-inline" for="optConc">
-                  <input type="checkbox" id="optConc" checked />
-                  <span>并发稳定性压测</span>
-                </label>
-                <label class="inline-mini-label" for="optConcNum">路数
-                  <input id="optConcNum" class="mini-num mono" type="number" min="2" max="10" value="5" />
-                </label>
-              </div>
-              <label class="chk-row" for="optAudit">
-                <input type="checkbox" id="optAudit" checked />
-                <span>防偷换审计（ID/思考链/JSON/注入/逻辑）</span>
-              </label>
-              <label class="chk-row" for="optAgentic">
-                <input type="checkbox" id="optAgentic" />
-                <span>Agentic 2 轮工具闭环</span>
-              </label>
               <fieldset class="needle-box">
                 <legend class="needle-title">长上下文捞针阶梯（K tokens）</legend>
                 <div class="needle-tiers">
@@ -213,40 +226,65 @@
                 </div>
               </fieldset>
             </div>
+            <div id="methodHelpBox" class="help-strip hidden">
+              <strong>评分（100 分）</strong>：流式吞吐 20（≥35 t/s 满分） · 粘滞缓存 25（均值 ≥80% PASS / 35–79% FLAKY / &lt;35% NO_CACHE） · Tool 15 · 并发 15 · 防偷换与逻辑 15 · 长文召回 10。<br />
+              <strong>每亿 Token 实测成本</strong>：按编码 Agent 典型配比（新输入 2M + 输出 2M + 缓写 8M + 可复用上下文 88M），将实测掉缓存比例回落按普通输入计价。
+            </div>
           </div>
+        </div>
 
-          <!-- 右栏：横向对比矩阵（核心峰值）+ 实时日志 -->
-          <div class="bench-output">
+        <!-- 主从联动示波工作台：左宽幅胜负矩阵 + 右常驻示波诊断/日志/JSON 面板 -->
+        <div class="workbench-split" id="benchWorkbench">
+          <div class="workbench-master">
             <div class="block-head">
-              <h2>横向体检胜负矩阵</h2>
+              <div class="inline-action">
+                <h2>横向体检胜负矩阵</h2>
+                <span class="sub-inline mono" id="benchPresetSummary"></span>
+              </div>
               <button type="button" id="exportCurrentBtn" class="btn-outline" disabled>导出本轮 Markdown</button>
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap ruled-table-wrap">
               <table class="data-table compact-table">
                 <thead>
                   <tr>
                     <th class="col-station">站点 / 模型</th>
-                    <th class="num" title="综合评分（0-100，权重见口径说明）">总分</th>
-                    <th class="num" title="首字延迟 (TTFB) / 流式吐字吞吐 (tokens/s)">TTFB / 吞吐</th>
-                    <th title="多轮固定前缀缓存命中曲线，低于 80% 标为 FLAKY">粘滞缓存曲线</th>
-                    <th title="嵌套 JSON 工具调用与多路并发成功率">Tool / 并发</th>
-                    <th title="协议/ID防伪装校验与代码逻辑陷阱题得分">防伪 / 逻辑</th>
-                    <th title="大海捞针最高召回档位与 2 轮工具闭环">长文 / Agent</th>
-                    <th class="num" title="按 2%新输入+2%输出+8%缓写+88%缓存折算的每亿 Token 实付成本">每亿折算</th>
+                    <th class="num" title="综合评分（0-100）">总分</th>
+                    <th class="num" title="首字延迟 (s) / 流式吞吐 (t/s)">TTFB / t/s</th>
+                    <th title="多轮固定前缀缓存命中曲线">粘滞缓存</th>
+                    <th class="num" title="计入掉缓存溢价的每亿 Token 实付">每亿折算</th>
                   </tr>
                 </thead>
                 <tbody id="benchResultsBody">
-                  <tr><td colspan="8" class="empty-cell">勾选左侧就绪站点并点击「开始批量体检」，此处展示实时得分条、缓存衰减微柱与真实成本对比</td></tr>
+                  <tr><td colspan="5" class="empty-cell">勾选上方就绪站点并点击「开始批量体检」，点击任一结果行即可在右侧展开完整示波诊断、并发与防伪逐项核验</td></tr>
                 </tbody>
               </table>
             </div>
+          </div>
 
-            <div class="block-head mt-20">
-              <h2>实时执行日志</h2>
+          <aside class="inspector-pane" id="benchInspectorPane" aria-label="实时示波诊断与日志">
+            <div class="inspector-head">
+              <div class="inspector-tabs" role="tablist" aria-label="诊断面板切页">
+                <button type="button" class="itab active" data-scope="bench" data-tab="diag" role="tab" aria-selected="true">示波诊断</button>
+                <button type="button" class="itab" data-scope="bench" data-tab="logs" role="tab" aria-selected="false">实时日志</button>
+                <button type="button" class="itab" data-scope="bench" data-tab="json" role="tab" aria-selected="false">原始 JSON</button>
+              </div>
               <span class="mono muted" id="benchProgressLabel">0 / 0</span>
             </div>
-            <pre id="benchLogBox" class="log-terminal">等待启动体检任务...</pre>
-          </div>
+
+            <div class="inspector-body" id="benchDiagPanel">
+              <div class="inspector-empty">
+                <div class="mono inspector-kicker">OSCILLOSCOPE INSPECTOR</div>
+                <div class="inspector-empty-title">等待实测样本</div>
+                <p>运行批量体检后，此处常驻展示所选站点的多轮缓存阶梯柱、标价与实付账单溢价拆解，以及防偷换逐项核验。</p>
+              </div>
+            </div>
+            <div class="inspector-body hidden" id="benchLogsPanel">
+              <pre id="benchLogBox" class="log-terminal">等待启动体检任务...</pre>
+            </div>
+            <div class="inspector-body hidden" id="benchJsonPanel">
+              <pre id="benchJsonBox" class="log-terminal">尚无选中记录的 JSON 详情</pre>
+            </div>
+          </aside>
         </div>
       </section>
 
@@ -269,7 +307,7 @@
           </div>
           <div class="field mt-12">
             <label for="blindPromptInput">测试题目（支持内置题或粘贴真实排错/重构代码，按 Ctrl+Enter 发起）</label>
-            <textarea id="blindPromptInput" rows="4" placeholder="输入测试题目..."></textarea>
+            <textarea id="blindPromptInput" rows="3" placeholder="输入测试题目..."></textarea>
           </div>
           <div class="blind-bar-actions">
             <label class="chk-inline" for="blindMaskCheck">
@@ -285,12 +323,11 @@
           </div>
         </div>
 
-        <!-- 速度差值对照摘要条 -->
         <div id="blindDiffStrip" class="diff-strip hidden"></div>
 
         <div class="blind-stage">
           <div class="blind-col">
-            <div class="blind-col-head arena-a">
+            <div class="blind-col-head">
               <div class="arena-id-wrap">
                 <span class="arena-badge badge-a mono">A</span>
                 <strong id="blindALabel">候选 A</strong>
@@ -300,13 +337,13 @@
             </div>
             <div class="blind-output md-body" id="blindAOutput">等待双站输出...</div>
             <div class="blind-vote-bar">
-              <button type="button" class="btn-outline vote-btn" data-side="left" disabled>判左侧 A 质量更优</button>
+              <button type="button" class="btn-outline vote-btn" data-side="left" disabled>判左侧 A 更优</button>
               <button type="button" class="btn-ghost-sm vote-btn" data-side="tie" disabled>平局</button>
             </div>
           </div>
 
           <div class="blind-col">
-            <div class="blind-col-head arena-b">
+            <div class="blind-col-head">
               <div class="arena-id-wrap">
                 <span class="arena-badge badge-b mono">B</span>
                 <strong id="blindBLabel">候选 B</strong>
@@ -316,17 +353,16 @@
             </div>
             <div class="blind-output md-body" id="blindBOutput">等待双站输出...</div>
             <div class="blind-vote-bar">
-              <button type="button" class="btn-outline vote-btn" data-side="right" disabled>判右侧 B 质量更优</button>
+              <button type="button" class="btn-outline vote-btn" data-side="right" disabled>判右侧 B 更优</button>
             </div>
           </div>
         </div>
 
-        <!-- 盲测胜率与历次投票档案 -->
         <div class="block-head mt-20">
-          <h2>盲测胜率与投票档案（<span id="blindHistCount" class="mono">0</span>）</h2>
+          <h2>盲测胜率与投票档案 <span id="blindHistCount" class="mono muted-count">0</span></h2>
           <span class="sub-inline mono" id="blindWinSummary"></span>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap ruled-table-wrap">
           <table class="data-table">
             <thead>
               <tr>
@@ -341,12 +377,12 @@
         </div>
       </section>
 
-      <!-- 视图 04：历史与报表 -->
+      <!-- 视图 04：历史与报表（炭黑 KPI 读数带 + 左历史胜负榜 / 右常驻审计裁定面板） -->
       <section class="view" id="view-history" aria-label="历史与报表">
-        <!-- 顶部 KPI 仪表摘要带（消除下方大片留白并提供决策锚点） -->
-        <div class="kpi-strip" id="historyKpiStrip"></div>
+        <!-- 顶部炭黑反白 KPI 读数带 -->
+        <div class="kpi-band" id="historyKpiStrip"></div>
 
-        <div class="section-head history-head mt-16">
+        <div class="section-head history-head mt-14">
           <div class="inline-action filter-bar">
             <label for="historyFilterInput" class="sr-only">按站点或模型名筛选</label>
             <input id="historyFilterInput" type="text" placeholder="按站点或模型名筛选（回车确认）" />
@@ -356,43 +392,53 @@
           <button type="button" id="exportSelectedHistoryBtn" class="btn-accent" disabled>导出勾选 (0)</button>
         </div>
 
-        <div class="table-wrap">
-          <table class="data-table history-table">
-            <thead>
-              <tr>
-                <th style="width:36px;"><input type="checkbox" id="historyCheckAll" aria-label="全选历史记录" /></th>
-                <th aria-sort="descending"><button type="button" class="sort-btn" data-sort="created_at">检测时间 <span class="sort-ind mono">↓</span></button></th>
-                <th class="col-station">站点 / 模型</th>
-                <th>代理</th>
-                <th class="num" aria-sort="none"><button type="button" class="sort-btn num" data-sort="overall_score">总分 <span class="sort-ind mono">⇅</span></button></th>
-                <th class="num" aria-sort="none" title="首字延迟 (TTFB) / 流式吞吐"><button type="button" class="sort-btn num" data-sort="tps">TTFB / 吞吐 <span class="sort-ind mono">⇅</span></button></th>
-                <th aria-sort="none" title="多轮固定前缀缓存命中曲线"><button type="button" class="sort-btn" data-sort="cache_avg_hit">粘滞缓存 <span class="sort-ind mono">⇅</span></button></th>
-                <th title="协议/ID防伪装校验与代码逻辑得分">防伪 / 逻辑</th>
-                <th class="num" aria-sort="none" title="已按统一人民币口径折算排序（USD×7.2）"><button type="button" class="sort-btn num" data-sort="effective_100m">每亿折算 <span class="sort-ind mono">⇅</span></button></th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="historyTableBody"></tbody>
-          </table>
-        </div>
-
-        <!-- 结构化诊断明细面板（告别原始 JSON 倾倒，按 Esc 可关） -->
-        <div id="detailDrawer" class="detail-panel hidden" tabindex="-1">
-          <div class="section-head">
-            <h2 id="detailTitle">体检诊断明细</h2>
-            <div class="inline-action">
-              <button type="button" id="toggleRawJsonBtn" class="btn-ghost-sm">查看原始 JSON</button>
-              <button type="button" id="closeDetailBtn" class="btn-ghost-sm">关闭 (Esc)</button>
+        <div class="workbench-split history-split">
+          <div class="workbench-master">
+            <div class="table-wrap ruled-table-wrap">
+              <table class="data-table compact-table history-table">
+                <thead>
+                  <tr>
+                    <th style="width:30px;"><input type="checkbox" id="historyCheckAll" aria-label="全选历史记录" /></th>
+                    <th aria-sort="descending"><button type="button" class="sort-btn" data-sort="created_at">时间 <span class="sort-ind mono">↓</span></button></th>
+                    <th class="col-station">站点 / 模型</th>
+                    <th class="num" aria-sort="none"><button type="button" class="sort-btn num" data-sort="overall_score">总分 <span class="sort-ind mono">⇅</span></button></th>
+                    <th class="num" aria-sort="none" title="首字延迟 (s) / 流式吞吐 (t/s)"><button type="button" class="sort-btn num" data-sort="tps">TTFB / t/s <span class="sort-ind mono">⇅</span></button></th>
+                    <th aria-sort="none" title="多轮固定前缀缓存命中曲线"><button type="button" class="sort-btn" data-sort="cache_avg_hit">粘滞缓存 <span class="sort-ind mono">⇅</span></button></th>
+                    <th class="num" aria-sort="none" title="已按统一人民币口径折算排序（USD×7.2）"><button type="button" class="sort-btn num" data-sort="effective_100m">每亿折算 <span class="sort-ind mono">⇅</span></button></th>
+                    <th style="width:46px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="historyTableBody"></tbody>
+              </table>
             </div>
           </div>
-          <div id="detailStructured" class="detail-grid"></div>
-          <pre id="detailJsonBox" class="log-terminal hidden mt-12"></pre>
+
+          <aside class="inspector-pane" id="historyInspectorPane" aria-label="历史审计裁定面板">
+            <div class="inspector-head">
+              <div class="inspector-tabs" role="tablist" aria-label="历史明细切页">
+                <button type="button" class="itab active" data-scope="history" data-tab="diag" role="tab" aria-selected="true">审计裁定</button>
+                <button type="button" class="itab" data-scope="history" data-tab="json" role="tab" aria-selected="false">原始 JSON</button>
+              </div>
+              <span class="mono muted" id="historyInspectTime">-</span>
+            </div>
+
+            <div class="inspector-body" id="historyDiagPanel">
+              <div class="inspector-empty">
+                <div class="mono inspector-kicker">AUDIT INSPECTOR</div>
+                <div class="inspector-empty-title">点选左侧任一历史样本</div>
+                <p>右侧将即时呈现粘滞缓存阶梯柱、实付账单溢价拆解与防偷换协议核验，无需上下翻页。</p>
+              </div>
+            </div>
+            <div class="inspector-body hidden" id="historyJsonPanel">
+              <pre id="historyJsonBox" class="log-terminal">尚无选中记录</pre>
+            </div>
+          </aside>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- 视图 01 侧滑编辑抽屉（彻底解决 1326px 宽屏裁切操作列） -->
+  <!-- 视图 01 侧滑编辑抽屉 -->
   <div id="editorBackdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
   <aside id="editorDrawer" class="drawer-panel hidden" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
     <div class="drawer-head">
@@ -403,7 +449,7 @@
       <input type="hidden" id="pfId" />
       <div class="field">
         <label for="pfName">站点 / 分组备注名 *</label>
-        <input id="pfName" type="text" placeholder="例：Provider-A-GPT / Relay-Claude" required aria-required="true" />
+        <input id="pfName" type="text" placeholder="例：Alpha-Relay-Responses / Gamma-Claude" required aria-required="true" />
       </div>
 
       <div class="field-row">
@@ -448,7 +494,7 @@
         <div class="field-hint" id="fetchModelsHint">拉取成功后可在输入框下拉选择</div>
       </div>
 
-      <div class="divider-label">单价配置（选填，填每 1M 绝对单价；缓写留空默认按输入价 1.25 倍估算）</div>
+      <div class="divider-label">单价配置（选填，每 1M 绝对单价；缓写留空默认按输入价 1.25 倍估算）</div>
       <div class="field-row four-col">
         <div class="field">
           <label for="pfPriceIn">输入 / 1M</label>
@@ -470,7 +516,7 @@
 
       <div class="field">
         <label for="pfNotes">备注</label>
-        <input id="pfNotes" type="text" placeholder="如：充值9.1折、仅跑GPT、每充20元" />
+        <input id="pfNotes" type="text" placeholder="如：充值9.1折、粘滞号池、仅跑GPT" />
       </div>
 
       <div class="drawer-foot">

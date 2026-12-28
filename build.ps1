@@ -9,6 +9,7 @@ pyinstaller `
   --windowed `
   --onefile `
   --name "RelayBench" `
+  --icon "assets\icon.ico" `
   --add-data "ui;ui" `
   --collect-all webview `
   --collect-all pythonnet `

@@ -379,9 +379,9 @@ class BridgeAPI:
 
 def _detect_initial_bg(theme_mode: str) -> str:
     if theme_mode == "dark":
-        return "#121211"
+        return "#141413"
     if theme_mode == "light":
-        return "#F6F5F1"
+        return "#F5F3EE"
     if sys.platform == "win32":
         try:
             import winreg
@@ -390,10 +390,10 @@ def _detect_initial_bg(theme_mode: str) -> str:
                 r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
             ) as k:
                 val, _ = winreg.QueryValueEx(k, "AppsUseLightTheme")
-                return "#F6F5F1" if int(val) == 1 else "#121211"
+                return "#F5F3EE" if int(val) == 1 else "#141413"
         except Exception:
             pass
-    return "#121211"
+    return "#141413"
 
 
 def main() -> None:

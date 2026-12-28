@@ -1,12 +1,15 @@
-# RelayBench
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/hero-light.png" />
+  <img alt="RelayBench — Local LLM API Relay Benchmark & Anti-Spoofing Audit Instrument" src="docs/hero-light.png" width="100%" />
+</picture>
 
-**Local Windows desktop benchmarking & anti-spoofing audit instrument for LLM API relays and multi-protocol gateways.**
-
-English | [简体中文](./README_CN.md)
-
-[![Release](https://img.shields.io/github/v/release/wlkaqw/RelayBench?style=flat-square&color=b45309)](https://github.com/wlkaqw/RelayBench/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-166534?style=flat-square)](./LICENSE)
-[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-292925?style=flat-square)](#quick-start)
+<p align="center">
+  <strong>English</strong> · <a href="./README_CN.md">简体中文</a> &nbsp;|&nbsp;
+  <a href="https://github.com/wlkaqw/RelayBench/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wlkaqw/RelayBench?style=flat-square&color=c94a22" /></a>
+  <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-166534?style=flat-square" /></a>
+  <a href="#quick-start"><img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Platform-Windows%2010%2F11-141413?style=flat-square" /></a>
+</p>
 
 ---
 
@@ -24,14 +27,17 @@ Cheap LLM API relays often look attractive on list price, yet silently degrade r
 
 ## Screenshots
 
-### 1. Station & Model Library (Dark Mode)
-![RelayBench Profiles](docs/screenshots/01-profiles-dark.png)
+### 1. Station & Model Library (Warm Paper Light Mode · 56px Rail)
+![RelayBench Profiles](docs/screenshots/01-profiles-light.png)
 
-### 2. Full Benchmark Console & Cost Estimator (Light Mode)
-![RelayBench Benchmark Console](docs/screenshots/02-bench-light.png)
+### 2. Master-Detail Benchmark Workbench & Oscilloscope Cache Diagnostics
+![RelayBench Benchmark Workbench](docs/screenshots/02-bench-workbench-light.png)
 
-### 3. History KPI Strip, Unified Cost Ranking & Structured Diagnostics
-![RelayBench History & Diagnostics](docs/screenshots/03-history-detail-dark.png)
+### 3. Side-by-Side Blind Arena (Charcoal Dark Mode)
+![RelayBench Blind Arena](docs/screenshots/03-blind-arena-dark.png)
+
+### 4. History KPI Band & Persistent Audit Inspector
+![RelayBench History Audit](docs/screenshots/04-history-audit-dark.png)
 
 ---
 
