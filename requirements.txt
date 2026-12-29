@@ -1,6 +1,7 @@
-# Core runtime dependencies
+# Core runtime dependencies (Windows / macOS / Linux)
 pywebview>=6.0.0
 httpx>=0.28.0
+cryptography>=42.0.0
 
-# Optional: build standalone Windows executable via .\build.ps1
+# Optional: build standalone executables via build.ps1 or GitHub Actions
 # pyinstaller>=6.10.0

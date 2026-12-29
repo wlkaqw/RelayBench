@@ -1,0 +1,134 @@
+name: Multi-Platform Release Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag name (e.g. v1.4.1)"
+        required: true
+        default: "v1.4.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows x64
+            artifact_name: RelayBench-windows-x64.exe
+            platform: windows
+          - os: macos-14
+            label: macOS Apple Silicon (arm64)
+            artifact_name: RelayBench-macos-arm64.zip
+            platform: macos
+          - os: macos-13
+            label: macOS Intel (x64)
+            artifact_name: RelayBench-macos-x64.zip
+            platform: macos
+          - os: ubuntu-latest
+            label: Linux x64
+            artifact_name: RelayBench-linux-x64.tar.gz
+            platform: linux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux desktop runtime headers
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev python3-gi gir1.2-webkit2-4.1 || true
+
+      - name: Install Python dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run cross-platform unit tests before packaging
+        env:
+          PYTHONUTF8: "1"
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Build Windows standalone .exe
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onefile `
+            --name "RelayBench" `
+            --icon "assets\icon.ico" `
+            --add-data "ui;ui" `
+            --collect-all webview `
+            --collect-all pythonnet `
+            --collect-all clr_loader `
+            app.py
+          mkdir release-out -Force
+          Copy-Item "dist\RelayBench.exe" "release-out\${{ matrix.artifact_name }}"
+
+      - name: Build macOS .app bundle (.zip)
+        if: matrix.platform == 'macos'
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onedir \
+            --name "RelayBench" \
+            --icon "assets/icon.icns" \
+            --add-data "ui:ui" \
+            --collect-all webview \
+            app.py
+          mkdir -p release-out
+          ditto -c -k --sequesterRsrc --keepParent "dist/RelayBench.app" "release-out/${{ matrix.artifact_name }}"
+
+      - name: Build Linux standalone binary (.tar.gz)
+        if: matrix.platform == 'linux'
+        run: |
+          pyinstaller --noconfirm --clean --onefile \
+            --name "relaybench" \
+            --add-data "ui:ui" \
+            --collect-all webview \
+            app.py
+          mkdir -p release-out
+          tar -czf "release-out/${{ matrix.artifact_name }}" -C dist relaybench
+
+      - name: Upload platform artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.artifact_name }}
+          path: release-out/${{ matrix.artifact_name }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag_name || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            artifacts/*

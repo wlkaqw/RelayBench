@@ -33,7 +33,15 @@ from core.suites import run_benchmark
 def get_ui_dir() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(sys._MEIPASS) / "ui"
-    return Path(__file__).resolve().parent / "ui"
+    here = Path(__file__).resolve().parent / "ui"
+    if here.is_dir():
+        return here
+    # Fallback for pip / pipx / uvx wheel installation (share/relaybench/ui)
+    for base in (Path(sys.prefix), Path(sys.base_prefix)):
+        shared = base / "share" / "relaybench" / "ui"
+        if shared.is_dir():
+            return shared
+    return here
 
 
 class BridgeAPI:
@@ -878,24 +886,36 @@ def main() -> None:
         run_web_server(api, host=args.host, port=args.port, open_browser=not args.no_browser)
         return
 
-    import webview
+    try:
+        import webview
 
-    api = BridgeAPI(storage, runtime_mode="desktop")
-    api.start_watch_daemon()
-    index_html = get_ui_dir() / "index.html"
-    st = storage.get_settings()
-    window = webview.create_window(
-        title="RelayBench — Local API Relay Benchmark & Audit Instrument",
-        url=index_html.as_uri(),
-        js_api=api,
-        width=1360,
-        height=880,
-        min_size=(1060, 680),
-        background_color=_detect_initial_bg(st.get("theme_mode", "auto"), st.get("theme_preset", "claude-braun")),
-    )
-    api.attach_window(window)
-    gui_backend = "edgechromium" if sys.platform == "win32" else None
-    webview.start(gui=gui_backend, debug=False)
+        api = BridgeAPI(storage, runtime_mode="desktop")
+        api.start_watch_daemon()
+        index_html = get_ui_dir() / "index.html"
+        st = storage.get_settings()
+        window = webview.create_window(
+            title="RelayBench — Local API Relay Benchmark & Audit Instrument",
+            url=index_html.as_uri(),
+            js_api=api,
+            width=1360,
+            height=880,
+            min_size=(1060, 680),
+            background_color=_detect_initial_bg(st.get("theme_mode", "auto"), st.get("theme_preset", "claude-braun")),
+        )
+        api.attach_window(window)
+        gui_backend = "edgechromium" if sys.platform == "win32" else None
+        webview.start(gui=gui_backend, debug=False)
+    except Exception as exc:
+        # Graceful fallback on headless Linux or missing GTK/WebKit2GTK/Cocoa runtime
+        print(
+            f"[RelayBench] Native desktop WebView unavailable ({exc}). "
+            f"Falling back to local browser Web mode on http://{args.host}:{args.port}/ ...",
+            file=sys.stderr,
+            flush=True,
+        )
+        api = BridgeAPI(storage, runtime_mode="web")
+        api.start_watch_daemon()
+        run_web_server(api, host=args.host, port=args.port, open_browser=not args.no_browser)
 
 
 if __name__ == "__main__":

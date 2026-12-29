@@ -8,7 +8,7 @@
   <strong>English</strong> · <a href="./README_CN.md">简体中文</a> &nbsp;|&nbsp;
   <a href="https://github.com/wlkaqw/RelayBench/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wlkaqw/RelayBench?style=flat-square&color=c94a22" /></a>
   <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-166534?style=flat-square" /></a>
-  <a href="#quick-start"><img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Platform-Windows%2010%2F11-141413?style=flat-square" /></a>
+  <a href="#quick-start"><img alt="Platform: Windows | macOS | Linux" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-141413?style=flat-square" /></a>
 </p>
 
 ---
@@ -63,13 +63,27 @@ Cheap LLM API relays often look attractive on list price, yet silently degrade r
 
 ## Quick Start
 
-### Option A: Download Standalone Windows `.exe` (Recommended)
+### Option A: Download Prebuilt Binaries (Windows / macOS / Linux)
 
-1. Go to [**Releases**](https://github.com/wlkaqw/RelayBench/releases/latest) and download `RelayBench.exe`.
-2. Double-click `RelayBench.exe` on Windows 10/11 (uses built-in Microsoft Edge WebView2; no Python required).
-3. Data is stored portably alongside the executable in `data/relaybench.db` (falls back to OS user data directory if read-only).
+Go to [**Releases**](https://github.com/wlkaqw/RelayBench/releases/latest) and download the package for your OS:
 
-### Option B: Run from Source (Windows / macOS / Linux)
+- **Windows (x64)**: `RelayBench-windows-x64.exe` (double-click to run; uses built-in Edge WebView2)
+- **macOS (Apple Silicon / Intel)**: `RelayBench-macos-arm64.zip` or `RelayBench-macos-x64.zip` (unzip `RelayBench.app`; on first unsigned launch run `xattr -cr RelayBench.app` or right-click → Open)
+- **Linux (x64)**: `RelayBench-linux-x64.tar.gz` (extract and run `./relaybench`; auto-falls back to `--web` browser mode on headless servers)
+
+API keys are encrypted locally using **Windows DPAPI**, **macOS Keychain + AES/Fernet**, or **Linux `0600` Vault Key + AES/Fernet**.
+
+### Option B: One-Line Install via `pip` / `pipx` / `uvx` (Python 3.10+)
+
+```bash
+# Install globally as a CLI/Desktop command
+pipx install git+https://github.com/wlkaqw/RelayBench.git
+relaybench            # Native desktop app (auto-falls back to --web on headless Linux)
+relaybench --web      # Browser Web UI on http://127.0.0.1:8765
+relaybench --bench --tag prod --parallel --json report.json
+```
+
+### Option C: Run from Source
 
 Requires **Python 3.10+**:
 

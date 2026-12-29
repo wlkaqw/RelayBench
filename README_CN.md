@@ -8,7 +8,7 @@
   <a href="./README.md">English</a> · <strong>简体中文</strong> &nbsp;|&nbsp;
   <a href="https://github.com/wlkaqw/RelayBench/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wlkaqw/RelayBench?style=flat-square&color=c94a22" /></a>
   <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-166534?style=flat-square" /></a>
-  <a href="#快速开始"><img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Platform-Windows%2010%2F11-141413?style=flat-square" /></a>
+  <a href="#快速开始"><img alt="Platform: Windows | macOS | Linux" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-141413?style=flat-square" /></a>
 </p>
 
 ---
@@ -63,13 +63,26 @@
 
 ## 快速开始
 
-### 方式一：直接下载 Windows 独立 `.exe`（推荐）
+### 方式一：直接下载各平台预编译包（Windows / macOS / Linux）
 
-1. 前往 [**Releases**](https://github.com/wlkaqw/RelayBench/releases/latest) 下载 `RelayBench.exe`。
-2. 在 Windows 10/11 直接双击运行（复用系统自带 Microsoft Edge WebView2，免装 Python）。
-3. 数据默认便携保存在程序同级 `data/relaybench.db`（目录只读时自动回退至系统用户数据目录）。
+前往 [**Releases**](https://github.com/wlkaqw/RelayBench/releases/latest) 下载对应平台安装包：
 
-### 方式二：跨平台源码运行（Windows / macOS / Linux）
+- **Windows (x64)**：`RelayBench-windows-x64.exe`（双击即用，复用系统自带 Edge WebView2）
+- **macOS (Apple Silicon / Intel)**：`RelayBench-macos-arm64.zip` 或 `RelayBench-macos-x64.zip`（解压 `RelayBench.app`，首次打开若提示未签名可执行 `xattr -cr RelayBench.app` 或右键「打开」）
+- **Linux (x64)**：`RelayBench-linux-x64.tar.gz`（解压运行 `./relaybench`，无桌面环境时自动优雅降级为 `--web` 浏览器模式）
+
+本地密钥按平台真加密：**Windows 原生 DPAPI** / **macOS 系统 Keychain + AES(Fernet)** / **Linux `0600` 私有密钥 + AES(Fernet)**。
+
+### 方式二：`pip` / `pipx` 一条命令安装（Python 3.10+）
+
+```bash
+pipx install git+https://github.com/wlkaqw/RelayBench.git
+relaybench            # 原生桌面端（无头 Linux 自动回退浏览器模式）
+relaybench --web      # 浏览器 Web 模式 (http://127.0.0.1:8765)
+relaybench --bench --tag prod --parallel --json report.json
+```
+
+### 方式三：跨平台源码运行
 
 需要 **Python 3.10+**：
 

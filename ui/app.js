@@ -515,10 +515,15 @@ function renderSettingsState() {
   document.getElementById("saveProxyBtn").classList.toggle("hidden", mode !== "custom");
 
   const fullPath = s.db_path || "data/relaybench.db";
-  document.getElementById("dbPathLabel").title = `SQLite · ${fullPath}`;
-  document.getElementById("railRuntimeTag").textContent = STATE.runtimeMode === "web" ? "WEB" : "KEY";
-  document.getElementById("setRuntimeInfo").textContent = `${STATE.runtimeMode.toUpperCase()} · ${s.platform || "unknown"}`;
+  const vaultName = s.vault_backend || "DPAPI";
+  document.getElementById("dbPathLabel").title = `SQLite · ${fullPath} · Vault: ${vaultName}`;
+  document.getElementById("railRuntimeTag").textContent = STATE.runtimeMode === "web" ? "WEB" : (vaultName === "KEYCHAIN" ? "MAC" : (vaultName === "AES-0600" ? "AES" : "KEY"));
+  document.getElementById("setRuntimeInfo").textContent = `${STATE.runtimeMode.toUpperCase()} · ${s.platform || "unknown"} · Vault: ${vaultName}`;
   document.getElementById("setDbPathInfo").textContent = fullPath;
+
+  const isMac = (s.platform === "darwin") || /Mac|iPhone|iPad/i.test(navigator.platform || "");
+  const cmdKbd = document.querySelector("#cmdOpenBtn kbd");
+  if (cmdKbd) cmdKbd.textContent = isMac ? "⌘K" : "Ctrl+K";
 
   STATE.themePreset = s.theme_preset && window.RB_THEMES[s.theme_preset] ? s.theme_preset : "claude-braun";
   STATE.themeMode = s.theme_mode || "auto";
@@ -1436,7 +1441,7 @@ function bindEvents() {
       return;
     }
 
-    if (e.ctrlKey && !e.shiftKey && !e.altKey) {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       if (e.key === "Enter") {
         if (isDrawerOpen()) { e.preventDefault(); document.getElementById("profileForm").requestSubmit(); }
         else if (STATE.currentView === "blind" && !document.getElementById("runBlindBtn").disabled) { e.preventDefault(); document.getElementById("runBlindBtn").click(); }

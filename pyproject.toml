@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "relaybench"
+version = "1.4.1"
+description = "Cross-platform local LLM API relay benchmark & anti-spoofing audit instrument (Windows / macOS / Linux)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Wang Zetang", email = "245813719+wlkaqw@users.noreply.github.com" }
+]
+keywords = ["llm", "benchmark", "openai", "anthropic", "gemini", "prompt-caching", "api-gateway"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Desktop",
+  "Environment :: Web Environment",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+  "pywebview>=6.0.0",
+  "httpx>=0.28.0",
+  "cryptography>=42.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/wlkaqw/RelayBench"
+Repository = "https://github.com/wlkaqw/RelayBench"
+Issues = "https://github.com/wlkaqw/RelayBench/issues"
+
+[project.scripts]
+relaybench = "app:main"
+
+[tool.setuptools]
+py-modules = ["app"]
+packages = ["core"]
+
+[tool.setuptools.data-files]
+"share/relaybench/ui" = [
+  "ui/index.html",
+  "ui/styles.css",
+  "ui/app.js",
+  "ui/i18n.js",
+  "ui/themes.js",
+  "ui/pricing.js",
+  "ui/scorecard.js",
+]

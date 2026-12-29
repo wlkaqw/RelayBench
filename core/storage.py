@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from .crypto_dpapi import decrypt_secret, encrypt_secret, mask_secret
+from .crypto_dpapi import decrypt_secret, encrypt_secret, get_vault_backend_name, mask_secret
 
 
 DEFAULT_FX_RATES: Dict[str, float] = {
@@ -246,6 +246,7 @@ class Storage:
             data = {r["key"]: r["value"] for r in rows}
         data["db_path"] = str(self.db_path)
         data["platform"] = sys.platform
+        data["vault_backend"] = get_vault_backend_name()
         return data
 
     def save_settings(self, updates: Dict[str, Any]) -> Dict[str, str]:
