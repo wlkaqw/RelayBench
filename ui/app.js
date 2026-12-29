@@ -2,6 +2,7 @@ const STATE = {
   runtimeMode: "desktop",
   lang: "zh-CN",
   currentView: "profiles",
+  settingsTab: "appearance",
   settings: {},
   themePreset: "claude-braun",
   themeMode: "auto",
@@ -13,6 +14,7 @@ const STATE = {
   trafficMix: { fresh_in: 2, output: 2, cache_write: 8, cache_reusable: 88 },
 
   profiles: [],
+  pingResults: {},
   profileFilter: "all",
   profileTagFilter: "",
   runs: [],
@@ -39,6 +41,10 @@ const STATE = {
   revealedBlind: false,
   lastExportPath: "",
   historySort: { key: "created_at", asc: false },
+
+  cmdOpen: false,
+  cmdItems: [],
+  cmdActiveIdx: 0,
 };
 
 const PROTO_LABELS = {
@@ -49,6 +55,7 @@ const PROTO_LABELS = {
 };
 
 const CURRENCY_SYM = { RMB: "¥", USD: "$", EUR: "€", JPY: "¥" };
+const REDUCED_MOTION = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // ---------------- Unified Desktop (pywebview) + Browser (--web) RPC Bridge ----------------
 
@@ -74,29 +81,84 @@ function triggerBrowserDownload(filename, content, mime = "text/plain;charset=ut
   a.download = filename;
   document.body.appendChild(a);
   a.click();
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-    a.remove();
-  }, 200);
+  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 200);
+}
+
+// ---------------- Motion Helpers (Count-Up, 3D Tilt, Clipboard) ----------------
+
+function animateCountUp(el, targetNum, opts = {}) {
+  if (!el || targetNum == null || Number.isNaN(Number(targetNum))) return;
+  const digits = opts.digits ?? 0;
+  const prefix = opts.prefix || "";
+  const suffix = opts.suffix || "";
+  const end = Number(targetNum);
+  if (REDUCED_MOTION() || end === 0) {
+    el.textContent = `${prefix}${end.toFixed(digits)}${suffix}`;
+    return;
+  }
+  const duration = opts.duration || 320;
+  const start = performance.now();
+  function frame(now) {
+    const p = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = `${prefix}${(end * eased).toFixed(digits)}${suffix}`;
+    if (p < 1) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+function initGlobalTiltDelegation() {
+  document.addEventListener("mousemove", (e) => {
+    if (REDUCED_MOTION()) return;
+    const card = e.target.closest(".tilt-card");
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    const x = (e.clientX - rect.left) / rect.width;
+    const y = (e.clientY - rect.top) / rect.height;
+    const rx = (0.5 - y) * 5.5;
+    const ry = (x - 0.5) * 6.5;
+    card.style.setProperty("--mx", `${(x * 100).toFixed(1)}%`);
+    card.style.setProperty("--my", `${(y * 100).toFixed(1)}%`);
+    card.style.transform = `perspective(720px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) translateY(-1px)`;
+  });
+  document.addEventListener("mouseout", (e) => {
+    const card = e.target.closest(".tilt-card");
+    if (!card) return;
+    if (!card.contains(e.relatedTarget)) {
+      card.style.transform = "";
+    }
+  });
+}
+
+async function copyTextWithFeedback(text) {
+  if (!text) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    showToast(`${t("copied_tip")}: ${text.length > 42 ? text.slice(0, 42) + "…" : text}`);
+  } catch {
+    showToast("Copy failed", true);
+  }
 }
 
 // ---------------- Helpers ----------------
 
-function esc(s) {
-  return String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
+function esc(s) { return String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"); }
 function fmtTime(ts) {
   if (!ts) return "-";
   const d = new Date(ts * 1000);
   const pad = (n) => String(n).padStart(2, "0");
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
-
-function fmtNum(v, digits = 2) {
-  if (v == null || Number.isNaN(Number(v))) return "-";
-  return Number(v).toFixed(digits);
-}
+function fmtNum(v, digits = 2) { return (v == null || Number.isNaN(Number(v))) ? "-" : Number(v).toFixed(digits); }
 
 function convertCurrency(amount, fromCur, toCur) {
   const f = String(fromCur || "RMB").toUpperCase();
@@ -119,10 +181,6 @@ function costInDisplayCurrency(costObj) {
   return convertCurrency(costObj.effective_100m || 0, costObj.currency || "RMB", STATE.displayCurrency);
 }
 
-function proxyLabel(mode) {
-  return t(`proxy_${mode || "system"}`);
-}
-
 function showToast(msg, isError = false, openPath = "") {
   const bar = document.getElementById("toastBar");
   const txt = document.getElementById("toastText");
@@ -130,20 +188,14 @@ function showToast(msg, isError = false, openPath = "") {
   txt.textContent = msg;
   bar.classList.toggle("error", isError);
   bar.setAttribute("role", isError ? "alert" : "status");
-  bar.setAttribute("aria-live", isError ? "assertive" : "polite");
   STATE.lastExportPath = openPath || "";
   openBtn.classList.toggle("hidden", !openPath || STATE.runtimeMode !== "desktop");
   bar.classList.remove("hidden");
   clearTimeout(bar._t);
-  if (!isError && !openPath) {
-    bar._t = setTimeout(() => bar.classList.add("hidden"), 5000);
-  }
+  if (!isError && !openPath) bar._t = setTimeout(() => bar.classList.add("hidden"), 4200);
 }
 
-function tagHtml(text, kind) {
-  return `<span class="tag tag-${kind}">${esc(text)}</span>`;
-}
-
+function tagHtml(text, kind) { return `<span class="tag tag-${kind}">${esc(text)}</span>`; }
 function statusTag(val, prefix = "") {
   const label = prefix ? `${prefix} ${val || "SKIP"}` : (val || "SKIP");
   if (!val || val === "SKIP") return tagHtml(label, "mute");
@@ -158,8 +210,7 @@ function renderSafeMarkdown(raw) {
   let html = "";
   for (let i = 0; i < segments.length; i += 3) {
     const plain = segments[i] || "";
-    const blocks = plain.split(/\n{2,}/);
-    for (const blk of blocks) {
+    for (const blk of plain.split(/\n{2,}/)) {
       const trimmed = blk.trim();
       if (!trimmed) continue;
       const lineHtml = esc(trimmed)
@@ -170,19 +221,25 @@ function renderSafeMarkdown(raw) {
       else if (/^##?\s+/.test(trimmed)) html += `<h3>${lineHtml.replace(/^##?\s+/, "")}</h3>`;
       else html += `<p>${lineHtml}</p>`;
     }
-    if (i + 2 < segments.length) {
-      html += `<pre><code>${esc(segments[i + 2] || "")}</code></pre>`;
-    }
+    if (i + 2 < segments.length) html += `<pre><code>${esc(segments[i + 2] || "")}</code></pre>`;
   }
   return html || `<p class="muted">—</p>`;
 }
 
-// ---------------- Theme & Language Orchestration ----------------
+// ---------------- Theme & Language ----------------
+
+function updateModeCycleIcon() {
+  const btn = document.getElementById("themeModeCycleBtn");
+  if (!btn) return;
+  const glyphs = { auto: "◐", light: "☀", dark: "☾" };
+  btn.textContent = glyphs[STATE.themeMode] || "◐";
+  btn.title = `${t("mode_" + STATE.themeMode)} (click to cycle)`;
+}
 
 function applyCurrentTheme() {
   applyThemeSystem(STATE.themePreset, STATE.themeMode, STATE.customTheme);
-  document.getElementById("themePresetQuickSelect").value = STATE.themePreset;
   document.getElementById("themeModeSelect").value = STATE.themeMode;
+  updateModeCycleIcon();
   renderThemeGallery();
   syncCustomThemeInputs();
 }
@@ -201,7 +258,8 @@ async function persistThemeState() {
 function applyLanguageUI(lang) {
   STATE.lang = lang;
   applyDomTranslations(lang);
-  document.getElementById("langToggleBtn").textContent = lang === "zh-CN" ? "EN" : "中文";
+  document.getElementById("langToggleBtn").textContent = lang === "zh-CN" ? "EN" : "中";
+  updateModeCycleIcon();
   renderProviderPresetOptions();
   renderMethodHelpBox();
   renderProfiles();
@@ -220,16 +278,91 @@ async function switchLanguage(lang) {
   if (res.ok) STATE.settings = res.settings;
 }
 
+// ---------------- Ctrl+K Command Palette ----------------
+
+function buildCommandItems() {
+  const isEn = STATE.lang === "en";
+  const items = [
+    { id: "v:profiles", cat: "VIEW", label: `01 · ${t("view_profiles")}`, run: () => switchView("profiles") },
+    { id: "v:bench", cat: "VIEW", label: `02 · ${t("view_bench")}`, run: () => switchView("bench") },
+    { id: "v:blind", cat: "VIEW", label: `03 · ${t("view_blind")}`, run: () => switchView("blind") },
+    { id: "v:history", cat: "VIEW", label: `04 · ${t("view_history")}`, run: () => switchView("history") },
+    { id: "v:settings", cat: "VIEW", label: `05 · ${t("view_settings")}`, run: () => switchView("settings") },
+    { id: "a:new", cat: "ACTION", label: isEn ? "New Station (+ New)" : "新建站点 (+ 新建)", run: () => { switchView("profiles"); resetProfileForm(); openEditorDrawer("new"); } },
+    { id: "a:lang", cat: "ACTION", label: isEn ? "Switch Language → 简体中文" : "切换语言 → English", run: () => switchLanguage(STATE.lang === "zh-CN" ? "en" : "zh-CN") },
+    { id: "a:light", cat: "MODE", label: isEn ? "Switch to Light Mode" : "切换为浅色模式", run: () => { STATE.themeMode = "light"; persistThemeState(); } },
+    { id: "a:dark", cat: "MODE", label: isEn ? "Switch to Dark Mode" : "切换为深色模式", run: () => { STATE.themeMode = "dark"; persistThemeState(); } },
+    { id: "a:export_p", cat: "ACTION", label: isEn ? "Export Sanitized Profiles JSON" : "导出脱敏站点配置 JSON", run: () => document.getElementById("exportProfilesBtn").click() },
+  ];
+  for (const th of Object.values(window.RB_THEMES)) {
+    items.push({
+      id: `th:${th.id}`,
+      cat: "THEME",
+      label: th.name[STATE.lang] || th.id,
+      run: () => { STATE.themePreset = th.id; delete STATE.customTheme.accent; persistThemeState(); showToast(t("toast_theme_saved")); },
+    });
+  }
+  for (const p of STATE.profiles) {
+    items.push({
+      id: `p:edit:${p.id}`,
+      cat: "SITE",
+      label: `${p.name} (${p.model})`,
+      run: () => { switchView("profiles"); loadProfileIntoForm(p.id, false); },
+    });
+  }
+  return items;
+}
+
+function openCmdPalette() {
+  STATE.cmdOpen = true;
+  STATE.cmdActiveIdx = 0;
+  document.getElementById("cmdBackdrop").classList.add("open");
+  document.getElementById("cmdPalette").classList.add("open");
+  const inp = document.getElementById("cmdSearchInput");
+  inp.value = "";
+  renderCmdList("");
+  setTimeout(() => inp.focus(), 20);
+}
+
+function closeCmdPalette() {
+  STATE.cmdOpen = false;
+  document.getElementById("cmdBackdrop").classList.remove("open");
+  document.getElementById("cmdPalette").classList.remove("open");
+}
+
+function renderCmdList(query) {
+  const q = String(query || "").trim().toLowerCase();
+  const all = buildCommandItems();
+  STATE.cmdItems = q ? all.filter((it) => it.label.toLowerCase().includes(q) || it.cat.toLowerCase().includes(q)) : all;
+  STATE.cmdActiveIdx = Math.min(STATE.cmdActiveIdx, Math.max(0, STATE.cmdItems.length - 1));
+  const box = document.getElementById("cmdList");
+  if (!STATE.cmdItems.length) {
+    box.innerHTML = `<div class="empty-cell" style="padding:18px !important;">${esc(t("cmd_empty"))}</div>`;
+    return;
+  }
+  box.innerHTML = STATE.cmdItems.map((it, idx) => `
+    <button type="button" class="cmd-item ${idx === STATE.cmdActiveIdx ? "active" : ""}" data-cmd-idx="${idx}" role="option">
+      <span>${esc(it.label)}</span>
+      <span class="cmd-item-cat">${esc(it.cat)}</span>
+    </button>`).join("");
+}
+
+function execCmdAt(idx) {
+  const item = STATE.cmdItems[idx];
+  if (!item) return;
+  closeCmdPalette();
+  item.run();
+}
+
 // ---------------- Shared Oscilloscope Diagnostics Renderer ----------------
 
 function renderRunInspectorHTML(r, scope = "bench") {
   if (!r) {
     const title = scope === "history" ? t("insp_pick_title") : t("insp_wait_title");
     const desc = scope === "history" ? t("insp_pick_desc") : t("insp_wait_desc");
-    const kicker = scope === "history" ? "AUDIT INSPECTOR" : "OSCILLOSCOPE INSPECTOR";
     return `
       <div class="inspector-empty">
-        <div class="mono inspector-kicker">${kicker}</div>
+        <div class="mono inspector-kicker">${scope === "history" ? "AUDIT" : "OSCILLOSCOPE"}</div>
         <div class="inspector-empty-title">${esc(title)}</div>
         <p>${esc(desc)}</p>
       </div>`;
@@ -241,107 +374,68 @@ function renderRunInspectorHTML(r, scope = "bench") {
   const score = Number(s.overall_score || 0);
   const scoreColor = score >= 85 ? "var(--pass)" : (score < 60 ? "var(--fail)" : "var(--accent)");
   const rounds = Array.isArray(s.cache_rounds) ? s.cache_rounds : [];
-
-  const premPct = c.has_price && c.ideal_100m > 0
-    ? Math.round((c.effective_100m - c.ideal_100m) / c.ideal_100m * 100)
-    : 0;
+  const premPct = c.has_price && c.ideal_100m > 0 ? Math.round((c.effective_100m - c.ideal_100m) / c.ideal_100m * 100) : 0;
 
   let alertHtml = "";
   if (s.cache_status === "FLAKY" || s.cache_status === "NO_CACHE") {
     const dropIdx = rounds.findIndex((pct, idx) => idx > 0 && pct < 35);
-    const dropDesc = dropIdx > 0
-      ? t("drop_turn_msg", { turn: dropIdx + 1, pct: Math.round(rounds[dropIdx]) })
-      : t("drop_low_msg", { pct: s.cache_avg_hit ?? 0 });
+    const dropDesc = dropIdx > 0 ? t("drop_turn_msg", { turn: dropIdx + 1, pct: Math.round(rounds[dropIdx]) }) : t("drop_low_msg", { pct: s.cache_avg_hit ?? 0 });
     const premMsg = premPct > 5 ? t("drop_prem_suffix", { pct: premPct }) : "";
-    alertHtml = `
-      <div class="diag-alert-strip">
-        <strong>CACHE ANOMALY · ${esc(s.cache_status)}</strong>
-        ${esc(dropDesc)}${esc(premMsg)}
-      </div>`;
+    alertHtml = `<div class="diag-alert-strip"><strong>CACHE · ${esc(s.cache_status)}</strong>${esc(dropDesc)}${esc(premMsg)}</div>`;
   } else if (s.spoof_status && !s.spoof_status.startsWith("PASS") && s.spoof_status !== "SKIP") {
-    alertHtml = `
-      <div class="diag-alert-strip">
-        <strong>PROTOCOL / SPOOF WARNING</strong>
-        ${esc((d.spoof?.warnings || []).join("; ") || t("spoof_warn_default"))}
-      </div>`;
+    alertHtml = `<div class="diag-alert-strip"><strong>PROTOCOL WARNING</strong>${esc((d.spoof?.warnings || []).join("; ") || t("spoof_warn_default"))}</div>`;
   }
 
   let oscHtml = "";
   if (rounds.length) {
     const cols = rounds.map((pct, i) => {
       const p = Math.max(0, Math.min(100, Math.round(pct)));
-      const barH = Math.max(6, Math.round((p / 100) * 60));
+      const barH = Math.max(6, Math.round((p / 100) * 58));
       const cls = i === 0 ? "" : (p >= 80 ? "hi" : (p >= 35 ? "mid" : "lo"));
       const txtCls = i > 0 && p < 35 ? 'style="color:var(--accent)"' : "";
-      return `
-        <div class="osc-col">
-          <span class="osc-pct mono" ${txtCls}>${p}%</span>
-          <span class="osc-bar ${cls}" style="height:${barH}px"></span>
-        </div>`;
+      return `<div class="osc-col"><span class="osc-pct mono" ${txtCls}>${p}%</span><span class="osc-bar ${cls}" style="height:${barH}px;--bar-idx:${i}"></span></div>`;
     }).join("");
-    const labels = rounds.map((pct, i) => (
-      i === 0 ? `<span>T1 WRITE</span>` : `<span>T${i + 1} ${pct >= 80 ? "HIT" : (pct < 35 ? "DROP" : "PART")}</span>`
-    )).join("");
+    const labels = rounds.map((pct, i) => i === 0 ? `<span>T1 W</span>` : `<span>T${i + 1} ${pct >= 80 ? "HIT" : (pct < 35 ? "DROP" : "PART")}</span>`).join("");
     oscHtml = `
       <div class="osc-section">
-        <div class="osc-head mono">
-          <span class="muted">STICKY CACHE · ${s.cache_avg_hit != null ? fmtNum(s.cache_avg_hit, 1) + "%" : "-"}</span>
-          ${statusTag(s.cache_status)}
-        </div>
+        <div class="osc-head mono"><span class="muted">CACHE · ${s.cache_avg_hit != null ? fmtNum(s.cache_avg_hit, 1) + "%" : "-"}</span>${statusTag(s.cache_status)}</div>
         <div class="osc-bars">${cols}</div>
         <div class="osc-labels mono">${labels}</div>
       </div>`;
   }
 
   const billHtml = c.has_price
-    ? `
-      <div class="bill-strip">
-        <div>
-          <div class="mono sub-inline">REAL BILL / 100M (${esc(STATE.displayCurrency)})</div>
-          <div class="bill-main mono">${fmtDisplayCost(c.effective_100m, c.currency)}</div>
-        </div>
-        <div class="mono" style="text-align:right;font-size:var(--fs-xs);">
-          <div class="muted">${esc(t("cost_ideal_prefix"))} ${fmtDisplayCost(c.ideal_100m, c.currency)}</div>
-          <div class="${premPct > 15 ? "bill-prem" : "muted"}">${premPct > 0 ? esc(t("cost_prem_label", { pct: premPct })) : esc(t("cost_zero_loss"))}</div>
-        </div>
-      </div>`
-    : `
-      <div class="bill-strip">
-        <span class="mono sub-inline">REAL BILL / 100M</span>
-        <span class="muted" style="font-size:var(--fs-xs);">${esc(t("cost_unpriced_hint"))}</span>
-      </div>`;
+    ? `<div class="bill-strip">
+         <div><div class="mono sub-inline">REAL / 100M (${esc(STATE.displayCurrency)})</div><div class="bill-main mono">${fmtDisplayCost(c.effective_100m, c.currency)}</div></div>
+         <div class="mono" style="text-align:right;font-size:var(--fs-xs);"><div class="muted">${esc(t("cost_ideal_prefix"))} ${fmtDisplayCost(c.ideal_100m, c.currency)}</div><div class="${premPct > 15 ? "bill-prem" : "muted"}">${premPct > 0 ? esc(t("cost_prem_label", { pct: premPct })) : esc(t("cost_zero_loss"))}</div></div>
+       </div>`
+    : `<div class="bill-strip"><span class="mono sub-inline">REAL / 100M</span><span class="muted" style="font-size:var(--fs-xs);">${esc(t("cost_unpriced_hint"))}</span></div>`;
 
-  const spoofNote = (d.spoof?.warnings || []).length
-    ? d.spoof.warnings.join("; ")
-    : (d.audit?.spoof_note || t("spoof_ok_default"));
-  const needleDesc = Array.isArray(d.needle) && d.needle.length
-    ? d.needle.map((n) => `${n.tier_k}K ${n.matched ? "PASS" : "FAIL"} (${n.elapsed}s)`).join(" / ")
-    : (s.needle_status || "-");
+  const spoofNote = (d.spoof?.warnings || []).length ? d.spoof.warnings.join("; ") : (d.audit?.spoof_note || t("spoof_ok_default"));
+  const needleDesc = Array.isArray(d.needle) && d.needle.length ? d.needle.map((n) => `${n.tier_k}K ${n.matched ? "PASS" : "FAIL"}`).join(" / ") : (s.needle_status || "-");
   const returnedModel = s.returned_model || d.speed?.model_returned || r.model || "-";
   const respId = s.response_id || d.speed?.response_id || "-";
 
   return `
     <div class="diag-top">
       <div>
-        <div class="mono inspector-kicker">${esc(PROTO_LABELS[r.protocol] || r.protocol)} · ${esc(proxyLabel(r.proxy_mode))}</div>
+        <div class="mono inspector-kicker">${esc(PROTO_LABELS[r.protocol] || r.protocol)}</div>
         <div class="diag-station">${esc(r.profile_name)}</div>
         <div class="sub-meta">${esc(r.model)}</div>
       </div>
       <div class="diag-score-box">
-        <div class="diag-score-num mono" style="color:${scoreColor}">${score}</div>
+        <div class="diag-score-num mono" data-count-score="${score}" style="color:${scoreColor}">${score}</div>
         <div class="sub-meta">/ 100</div>
       </div>
     </div>
-    ${alertHtml}
-    ${oscHtml}
-    ${billHtml}
+    ${alertHtml}${oscHtml}${billHtml}
     <ul class="kv-list">
       <li><span class="kv-key">${esc(t("kv_speed"))}</span><span class="kv-val mono">${fmtNum(s.ttfb, 2)}s · ${fmtNum(s.tps, 1)} t/s</span></li>
       <li><span class="kv-key">${esc(t("kv_tool_conc"))}</span><span class="kv-val mono">${esc(s.tool_status || "-")} · ${esc(s.concurrency_status || "-")}</span></li>
       <li><span class="kv-key">${esc(t("kv_spoof"))}</span><span class="kv-val">${esc(spoofNote)}</span></li>
       <li><span class="kv-key">${esc(t("kv_reason_logic"))}</span><span class="kv-val mono">${esc(s.reasoning_status || d.audit?.reasoning_status || "-")} · ${esc(s.logic_status || "-")}</span></li>
       <li><span class="kv-key">${esc(t("kv_needle_agent"))}</span><span class="kv-val mono">${esc(needleDesc)} · ${esc(s.agentic_status || "-")}</span></li>
-      <li><span class="kv-key">${esc(t("kv_ret_model"))}</span><span class="kv-val mono">${esc(returnedModel)} · ${esc(String(respId).slice(0, 22))}</span></li>
+      <li><span class="kv-key">${esc(t("kv_ret_model"))}</span><span class="kv-val mono">${esc(returnedModel)} · ${esc(String(respId).slice(0, 18))}</span></li>
     </ul>
     ${d.note ? `<div class="diag-note">${esc(d.note)}</div>` : ""}
   `;
@@ -372,26 +466,13 @@ function updateHeaderContext() {
   document.getElementById("pageHeadline").textContent = t(`view_${v}`);
   const pill = document.getElementById("pageContextPill");
   const readyCnt = STATE.profiles.filter((p) => !p.is_placeholder).length;
-  const todoCnt = STATE.profiles.length - readyCnt;
-
-  if (v === "profiles") {
-    pill.textContent = t("ctx_profiles", { total: STATE.profiles.length, ready: readyCnt, todo: todoCnt });
-  } else if (v === "bench") {
-    const checked = document.querySelectorAll(".bench-prof-chk:checked").length;
-    pill.textContent = t("ctx_bench", { checked, proxy: proxyLabel(STATE.settings.proxy_mode) });
-  } else if (v === "blind") {
-    pill.textContent = t("ctx_blind", { n: STATE.blindHistory.length });
-  } else if (v === "history") {
-    pill.textContent = STATE.historyFilter
-      ? t("ctx_history_filter", { q: STATE.historyFilter, n: STATE.runs.length })
-      : t("ctx_history", { n: STATE.runs.length });
-  } else if (v === "settings") {
+  if (v === "profiles") pill.textContent = t("ctx_profiles", { total: STATE.profiles.length, ready: readyCnt });
+  else if (v === "bench") pill.textContent = t("ctx_bench", { checked: document.querySelectorAll(".bench-prof-chk:checked").length });
+  else if (v === "blind") pill.textContent = t("ctx_blind", { n: STATE.blindHistory.length });
+  else if (v === "history") pill.textContent = STATE.historyFilter ? t("ctx_history_filter", { q: STATE.historyFilter, n: STATE.runs.length }) : t("ctx_history", { n: STATE.runs.length });
+  else if (v === "settings") {
     const thObj = window.RB_THEMES[STATE.themePreset] || window.RB_THEMES["claude-braun"];
-    pill.textContent = t("ctx_settings", {
-      theme: thObj.name[STATE.lang] || thObj.id,
-      cur: STATE.displayCurrency,
-      wl: STATE.workloadPreset,
-    });
+    pill.textContent = t("ctx_settings", { theme: thObj.name[STATE.lang].split("·")[0].trim(), cur: STATE.displayCurrency });
   }
 }
 
@@ -403,10 +484,18 @@ function switchView(view) {
     if (active) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   });
-  document.querySelectorAll(".view").forEach((sec) => {
-    sec.classList.toggle("active", sec.id === `view-${view}`);
-  });
+  document.querySelectorAll(".view").forEach((sec) => sec.classList.toggle("active", sec.id === `view-${view}`));
   updateHeaderContext();
+}
+
+function switchSettingsTab(tab) {
+  STATE.settingsTab = tab;
+  document.querySelectorAll(".stab").forEach((b) => {
+    const act = b.dataset.stab === tab;
+    b.classList.toggle("active", act);
+    b.setAttribute("aria-selected", String(act));
+  });
+  document.querySelectorAll(".settings-panel").forEach((p) => p.classList.toggle("active", p.id === `stab-${tab}`));
 }
 
 function renderSettingsState() {
@@ -419,8 +508,7 @@ function renderSettingsState() {
   document.getElementById("saveProxyBtn").classList.toggle("hidden", mode !== "custom");
 
   const fullPath = s.db_path || "data/relaybench.db";
-  const railBadge = document.getElementById("dbPathLabel");
-  if (railBadge) railBadge.title = `SQLite · ${fullPath}`;
+  document.getElementById("dbPathLabel").title = `SQLite · ${fullPath}`;
   document.getElementById("railRuntimeTag").textContent = STATE.runtimeMode === "web" ? "WEB" : "KEY";
   document.getElementById("setRuntimeInfo").textContent = `${STATE.runtimeMode.toUpperCase()} · ${s.platform || "unknown"}`;
   document.getElementById("setDbPathInfo").textContent = fullPath;
@@ -428,7 +516,6 @@ function renderSettingsState() {
   STATE.themePreset = s.theme_preset && window.RB_THEMES[s.theme_preset] ? s.theme_preset : "claude-braun";
   STATE.themeMode = s.theme_mode || "auto";
   try { STATE.customTheme = JSON.parse(s.custom_theme_json || "{}"); } catch { STATE.customTheme = {}; }
-
   STATE.displayCurrency = s.display_currency || "RMB";
   try { STATE.fxRates = Object.assign({ USD: 1.0, RMB: 7.2, EUR: 0.92, JPY: 155.0 }, JSON.parse(s.fx_rates_json || "{}")); } catch {}
   STATE.workloadPreset = s.workload_preset || "coding_agent";
@@ -442,7 +529,7 @@ function renderSettingsState() {
   applyCurrentTheme();
 }
 
-// ---------------- View 01: Profiles, Provider Presets, Tags & JSON Import/Export ----------------
+// ---------------- View 01: Profiles, Hover Actions, Quick Ping & Click-to-Copy ----------------
 
 function renderProviderPresetOptions() {
   const sel = document.getElementById("pfProviderPreset");
@@ -466,45 +553,35 @@ function applyProviderPreset(presetId) {
   document.getElementById("pfPriceCR").value = p.price_cache_read || "";
   document.getElementById("pfPriceCW").value = p.price_cache_write || "";
   document.getElementById("pfTags").value = p.tags || "";
-  document.getElementById("pfCustomHeaders").value = Object.keys(p.custom_headers || {}).length
-    ? JSON.stringify(p.custom_headers)
-    : "";
+  document.getElementById("pfCustomHeaders").value = Object.keys(p.custom_headers || {}).length ? JSON.stringify(p.custom_headers) : "";
 }
 
 function toggleAllowEmptyKeyUI() {
-  const noKey = document.getElementById("pfAllowEmptyKey").checked;
-  document.getElementById("pfApiKeyField").classList.toggle("hidden", noKey);
+  document.getElementById("pfApiKeyField").classList.toggle("hidden", document.getElementById("pfAllowEmptyKey").checked);
 }
 
 function getFormSnapshot() {
   return JSON.stringify([
-    document.getElementById("pfName").value,
-    document.getElementById("pfProtocol").value,
-    document.getElementById("pfCurrency").value,
-    document.getElementById("pfBaseUrl").value,
-    document.getElementById("pfAllowEmptyKey").checked,
-    document.getElementById("pfApiKey").value,
-    document.getElementById("pfModel").value,
-    document.getElementById("pfTags").value,
-    document.getElementById("pfPriceIn").value,
-    document.getElementById("pfPriceOut").value,
-    document.getElementById("pfPriceCR").value,
-    document.getElementById("pfPriceCW").value,
-    document.getElementById("pfTimeoutOverride").value,
-    document.getElementById("pfCustomHeaders").value,
+    document.getElementById("pfName").value, document.getElementById("pfProtocol").value,
+    document.getElementById("pfCurrency").value, document.getElementById("pfBaseUrl").value,
+    document.getElementById("pfAllowEmptyKey").checked, document.getElementById("pfApiKey").value,
+    document.getElementById("pfModel").value, document.getElementById("pfTags").value,
+    document.getElementById("pfPriceIn").value, document.getElementById("pfPriceOut").value,
+    document.getElementById("pfPriceCR").value, document.getElementById("pfPriceCW").value,
+    document.getElementById("pfTimeoutOverride").value, document.getElementById("pfCustomHeaders").value,
     document.getElementById("pfNotes").value,
   ]);
 }
 
-function isDrawerOpen() {
-  return !document.getElementById("editorDrawer").classList.contains("hidden");
-}
+function isDrawerOpen() { return document.getElementById("editorDrawer").classList.contains("open"); }
 
 function openEditorDrawer(mode = "new") {
   STATE.drawerReturnFocusEl = document.activeElement;
   document.querySelector(".shell").inert = true;
-  document.getElementById("editorBackdrop").classList.remove("hidden");
-  document.getElementById("editorDrawer").classList.remove("hidden");
+  document.getElementById("editorBackdrop").classList.add("open");
+  const panel = document.getElementById("editorDrawer");
+  panel.classList.add("open");
+  panel.setAttribute("aria-hidden", "false");
   document.getElementById("saveProfileSubmitBtn").textContent = mode === "edit" ? t("btn_save_edit") : t("btn_save_new");
   const cancelBtn = document.getElementById("cancelEditBtn");
   cancelBtn.textContent = t("btn_cancel_edit");
@@ -514,35 +591,30 @@ function openEditorDrawer(mode = "new") {
   document.getElementById("toggleKeyVisBtn").textContent = t("btn_show");
   toggleAllowEmptyKeyUI();
   STATE.formInitialSnapshot = getFormSnapshot();
-  document.getElementById("pfName").focus();
+  setTimeout(() => document.getElementById("pfName").focus(), 40);
 }
 
 function forceCloseEditorDrawer() {
   STATE.editingProfileId = null;
   STATE.cloneFromId = null;
   document.querySelector(".shell").inert = false;
-  document.getElementById("editorBackdrop").classList.add("hidden");
-  document.getElementById("editorDrawer").classList.add("hidden");
+  document.getElementById("editorBackdrop").classList.remove("open");
+  const panel = document.getElementById("editorDrawer");
+  panel.classList.remove("open");
+  panel.setAttribute("aria-hidden", "true");
   document.querySelectorAll("#profilesTableBody tr.editing-row").forEach((tr) => tr.classList.remove("editing-row"));
-  if (STATE.drawerReturnFocusEl && typeof STATE.drawerReturnFocusEl.focus === "function") {
-    STATE.drawerReturnFocusEl.focus();
-  }
+  if (STATE.drawerReturnFocusEl && typeof STATE.drawerReturnFocusEl.focus === "function") STATE.drawerReturnFocusEl.focus();
 }
 
 function requestCloseEditorDrawer() {
-  const dirty = getFormSnapshot() !== STATE.formInitialSnapshot;
-  if (!dirty) { forceCloseEditorDrawer(); return; }
+  if (getFormSnapshot() === STATE.formInitialSnapshot) { forceCloseEditorDrawer(); return; }
   const btn = document.getElementById("cancelEditBtn");
   if (btn.dataset.armed === "1") { clearTimeout(btn._armTimer); forceCloseEditorDrawer(); return; }
   btn.dataset.armed = "1";
   btn.textContent = t("btn_confirm_discard");
   btn.classList.add("confirming");
   btn.focus();
-  btn._armTimer = setTimeout(() => {
-    btn.dataset.armed = "0";
-    btn.textContent = t("btn_cancel_edit");
-    btn.classList.remove("confirming");
-  }, 3500);
+  btn._armTimer = setTimeout(() => { btn.dataset.armed = "0"; btn.textContent = t("btn_cancel_edit"); btn.classList.remove("confirming"); }, 3500);
 }
 
 function resetProfileForm() {
@@ -551,22 +623,11 @@ function resetProfileForm() {
   document.getElementById("pfId").value = "";
   document.getElementById("pfProviderPreset").value = "";
   document.getElementById("editorTitle").textContent = t("drawer_new_title");
-  document.getElementById("pfName").value = "";
+  ["pfName", "pfBaseUrl", "pfApiKey", "pfModel", "pfTags", "pfPriceIn", "pfPriceOut", "pfPriceCR", "pfPriceCW", "pfTimeoutOverride", "pfCustomHeaders", "pfNotes"].forEach((id) => { document.getElementById(id).value = ""; });
   document.getElementById("pfProtocol").value = "openai_chat";
   document.getElementById("pfCurrency").value = STATE.displayCurrency || "RMB";
-  document.getElementById("pfBaseUrl").value = "";
   document.getElementById("pfAllowEmptyKey").checked = false;
-  document.getElementById("pfApiKey").value = "";
   document.getElementById("pfApiKey").placeholder = "sk-...";
-  document.getElementById("pfModel").value = "";
-  document.getElementById("pfTags").value = "";
-  document.getElementById("pfPriceIn").value = "";
-  document.getElementById("pfPriceOut").value = "";
-  document.getElementById("pfPriceCR").value = "";
-  document.getElementById("pfPriceCW").value = "";
-  document.getElementById("pfTimeoutOverride").value = "";
-  document.getElementById("pfCustomHeaders").value = "";
-  document.getElementById("pfNotes").value = "";
   document.getElementById("fetchModelsHint").textContent = t("hint_fetch_models");
 }
 
@@ -575,15 +636,13 @@ function loadProfileIntoForm(id, asClone = false) {
   if (!p) return;
   document.getElementById("pfProviderPreset").value = "";
   if (asClone) {
-    STATE.editingProfileId = null;
-    STATE.cloneFromId = p.id;
+    STATE.editingProfileId = null; STATE.cloneFromId = p.id;
     document.getElementById("pfId").value = "";
     document.getElementById("editorTitle").textContent = t("drawer_clone_title", { name: p.name });
     document.getElementById("pfName").value = `${p.name}-Copy`;
     document.getElementById("pfApiKey").placeholder = p.is_placeholder ? "sk-..." : `Keep ${p.api_key_masked}`;
   } else {
-    STATE.editingProfileId = id;
-    STATE.cloneFromId = null;
+    STATE.editingProfileId = id; STATE.cloneFromId = null;
     document.getElementById("pfId").value = p.id;
     document.getElementById("editorTitle").textContent = t("drawer_edit_title", { name: p.name });
     document.getElementById("pfName").value = p.name;
@@ -601,43 +660,50 @@ function loadProfileIntoForm(id, asClone = false) {
   document.getElementById("pfPriceCR").value = p.price_cache_read || "";
   document.getElementById("pfPriceCW").value = p.price_cache_write || "";
   document.getElementById("pfTimeoutOverride").value = p.timeout_override || "";
-  const hdrs = p.custom_headers && Object.keys(p.custom_headers).length ? JSON.stringify(p.custom_headers) : "";
-  document.getElementById("pfCustomHeaders").value = hdrs;
+  document.getElementById("pfCustomHeaders").value = p.custom_headers && Object.keys(p.custom_headers).length ? JSON.stringify(p.custom_headers) : "";
   document.getElementById("pfNotes").value = p.notes || "";
   renderProfiles();
   openEditorDrawer(asClone ? "new" : "edit");
 }
 
 function getOrderedProfiles() {
-  const ready = STATE.profiles.filter((p) => !p.is_placeholder);
-  const todo = STATE.profiles.filter((p) => p.is_placeholder);
-  return [...ready, ...todo];
+  return [...STATE.profiles.filter((p) => !p.is_placeholder), ...STATE.profiles.filter((p) => p.is_placeholder)];
 }
 
 function getAllUniqueTags() {
   const set = new Set();
-  for (const p of STATE.profiles) {
-    for (const tg of (p.tags_list || [])) set.add(tg);
-  }
+  for (const p of STATE.profiles) for (const tg of (p.tags_list || [])) set.add(tg);
   return [...set].sort();
+}
+
+async function quickPingStation(id, btnEl) {
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = t("btn_pinging"); }
+  try {
+    const res = await callApi("quick_ping_profile", id);
+    STATE.pingResults[id] = res;
+    renderProfiles();
+    if (!res.ok) showToast(`Ping failed: ${res.error}`, true);
+  } catch (err) {
+    STATE.pingResults[id] = { ok: false, error: String(err) };
+    renderProfiles();
+  }
 }
 
 function renderProfiles() {
   const ordered = getOrderedProfiles();
   const allTags = getAllUniqueTags();
 
-  // Dynamic tag filter bar in View 01
   const tagBar = document.getElementById("profileTagFilterBar");
   if (!allTags.length) {
     STATE.profileTagFilter = "";
     tagBar.classList.add("hidden");
   } else {
     tagBar.classList.remove("hidden");
-    tagBar.innerHTML = `<button type="button" class="tag-chip-btn ${!STATE.profileTagFilter ? "active" : ""}" data-tag="">#${esc(t("filter_all"))}</button>` +
-      allTags.map((tg) => `<button type="button" class="tag-chip-btn ${STATE.profileTagFilter === tg ? "active" : ""}" data-tag="${esc(tg)}">#${esc(tg)}</button>`).join("");
+    tagBar.innerHTML = allTags.slice(0, 6).map((tg) =>
+      `<button type="button" class="tag-chip-btn ${STATE.profileTagFilter === tg ? "active" : ""}" data-tag="${esc(tg)}">#${esc(tg)}</button>`
+    ).join("");
   }
 
-  // Dynamic tag quick-select buttons in View 02
   const benchTagBar = document.getElementById("benchTagSelectBar");
   benchTagBar.innerHTML = allTags.slice(0, 5).map((tg) =>
     `<button type="button" class="tag-chip-btn" data-bench-tag="${esc(tg)}">#${esc(tg)}</button>`
@@ -650,43 +716,48 @@ function renderProfiles() {
     if (STATE.profileTagFilter && !(p.tags_list || []).includes(STATE.profileTagFilter)) return false;
     return true;
   });
-  document.getElementById("profileCount").textContent = filtered.length;
 
   const tbody = document.getElementById("profilesTableBody");
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">${esc(t("empty_profiles"))}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${esc(t("empty_profiles"))}</td></tr>`;
   } else {
     tbody.innerHTML = filtered.map((p) => {
       const sym = CURRENCY_SYM[p.currency] || "¥";
       const priceTxt = (p.price_in || p.price_out)
-        ? `${sym}${p.price_in} / ${sym}${p.price_out} / ${sym}${p.price_cache_read}`
+        ? `${sym}${p.price_in} / ${p.price_out} / ${p.price_cache_read}`
         : `<span class="muted">${esc(t("price_unset"))}</span>`;
-      let stateBadge = tagHtml(t("tag_ready"), "pass");
-      if (p.is_placeholder) stateBadge = tagHtml(t("tag_pending_key"), "warn");
-      else if (p.allow_empty_key) stateBadge = tagHtml(t("tag_local_nokey"), "accent");
-      const tagsHtml = (p.tags_list || []).length
-        ? `<div class="tag-row-list">${p.tags_list.map((tg) => tagHtml(tg, "mute")).join("")}</div>`
-        : `<span class="muted">-</span>`;
-      const keyTxt = p.allow_empty_key
-        ? `<span class="muted">${esc(t("key_local_none"))}</span>`
-        : (p.is_placeholder ? esc(t("key_unset")) : esc(p.api_key_masked));
+
+      let dotCls = "sdot-pass", stLabel = t("tag_ready");
+      if (p.is_placeholder) { dotCls = "sdot-warn"; stLabel = t("tag_pending_key"); }
+      else if (p.allow_empty_key) { dotCls = "sdot-accent"; stLabel = t("tag_local_nokey"); }
+
+      const ping = STATE.pingResults[p.id];
+      const pingHtml = ping
+        ? (ping.ok ? `<div class="ping-badge">${ping.ttfb_ms}ms</div>` : `<div class="ping-badge err" title="${esc(ping.error)}">ERR</div>`)
+        : "";
+      const inlineTags = (p.tags_list || []).slice(0, 2).map((tg) => `<span class="mini-tag">${esc(tg)}</span>`).join("");
       const rowCls = STATE.editingProfileId === p.id ? "editing-row" : "";
+      const pingBtnHtml = !p.is_placeholder
+        ? `<button type="button" class="btn-link" data-action="ping" data-id="${p.id}">${esc(t("btn_ping"))}</button>`
+        : "";
       return `
         <tr class="${rowCls}">
-          <td>${stateBadge}</td>
+          <td>
+            <span class="status-pill-dot"><span class="sdot ${dotCls}"></span>${esc(stLabel)}</span>
+            ${pingHtml}
+          </td>
           <td class="col-station">
-            <strong>${esc(p.name)}</strong>
-            <div class="sub-meta">${esc(p.base_url)}</div>
+            <strong>${esc(p.name)}</strong><span class="station-inline-tags">${inlineTags}</span>
+            <div class="sub-meta"><span class="copyable" data-copy="${esc(p.base_url)}" title="Click to copy">${esc(p.base_url)}</span></div>
           </td>
           <td class="nowrap">
             <span class="tag tag-mute">${esc(PROTO_LABELS[p.protocol] || p.protocol)}</span>
-            <div class="sub-meta">${esc(p.model)}</div>
+            <div class="sub-meta"><span class="copyable" data-copy="${esc(p.model)}" title="Click to copy">${esc(p.model)}</span></div>
           </td>
-          <td>${tagsHtml}</td>
-          <td class="mono muted nowrap">${keyTxt}</td>
           <td class="num nowrap">${priceTxt}</td>
-          <td>
-            <div class="action-cell">
+          <td class="num">
+            <div class="row-actions-reveal">
+              ${pingBtnHtml}
               <button type="button" class="btn-link" data-action="edit" data-id="${p.id}">${esc(t("btn_edit"))}</button>
               <button type="button" class="btn-link" data-action="clone" data-id="${p.id}">${esc(t("btn_clone"))}</button>
               <button type="button" class="btn-danger-link" data-action="delete" data-id="${p.id}">${esc(t("btn_delete"))}</button>
@@ -696,7 +767,7 @@ function renderProfiles() {
     }).join("");
   }
 
-  // Sync View 02 station chips
+  // Sync View 02 station chips (with 3D tilt-card class)
   const prevChecked = new Set([...document.querySelectorAll(".bench-prof-chk:checked")].map((c) => Number(c.value)));
   const chkWrap = document.getElementById("benchProfileList");
   if (!ordered.length) {
@@ -705,33 +776,26 @@ function renderProfiles() {
     chkWrap.innerHTML = ordered.map((p) => {
       const checkedAttr = prevChecked.has(p.id) ? "checked" : "";
       const phCls = p.is_placeholder ? "placeholder" : "";
-      const badge = p.is_placeholder
-        ? ` ${tagHtml(t("tag_pending_key"), "warn")}`
-        : (p.allow_empty_key ? ` ${tagHtml(t("tag_local_nokey"), "accent")}` : "");
+      const badge = p.is_placeholder ? ` ${tagHtml(t("tag_pending_key"), "warn")}` : (p.allow_empty_key ? ` ${tagHtml(t("tag_local_nokey"), "accent")}` : "");
       return `
-        <label class="profile-chk-item ${phCls}">
+        <label class="profile-chk-item tilt-card ${phCls}">
           <input type="checkbox" class="bench-prof-chk" value="${p.id}" data-placeholder="${p.is_placeholder ? 1 : 0}" data-tags="${esc(p.tags || "")}" ${checkedAttr} />
           <div style="min-width:0;">
             <strong>${esc(p.name)}${badge}</strong>
-            <small>${esc(PROTO_LABELS[p.protocol] || p.protocol)} · ${esc(p.model)}</small>
+            <small>${esc(p.model)}</small>
           </div>
         </label>`;
     }).join("");
   }
 
-  // Sync View 03 selectors
   const readyProfiles = ordered.filter((p) => !p.is_placeholder);
   const opts = ordered.map((p) => `<option value="${p.id}">${p.is_placeholder ? `[${t("tag_pending_key")}] ` : ""}${esc(p.name)} (${esc(p.model)})</option>`).join("");
   const leftSel = document.getElementById("blindLeftSelect");
   const rightSel = document.getElementById("blindRightSelect");
   leftSel.innerHTML = opts || `<option value="">-</option>`;
   rightSel.innerHTML = opts || `<option value="">-</option>`;
-  if (readyProfiles.length >= 2) {
-    leftSel.value = String(readyProfiles[0].id);
-    rightSel.value = String(readyProfiles[1].id);
-  } else if (ordered.length >= 2) {
-    rightSel.selectedIndex = 1;
-  }
+  if (readyProfiles.length >= 2) { leftSel.value = String(readyProfiles[0].id); rightSel.value = String(readyProfiles[1].id); }
+  else if (ordered.length >= 2) rightSel.selectedIndex = 1;
 
   updateBenchCostPreview();
   updateHeaderContext();
@@ -743,39 +807,29 @@ function armDeleteButton(btn, onConfirm) {
   const orig = btn.textContent;
   btn.textContent = t("btn_confirm_delete");
   btn.classList.add("confirming");
-  btn._armTimer = setTimeout(() => {
-    btn.dataset.armed = "0";
-    btn.textContent = orig;
-    btn.classList.remove("confirming");
-  }, 3000);
+  btn._armTimer = setTimeout(() => { btn.dataset.armed = "0"; btn.textContent = orig; btn.classList.remove("confirming"); }, 3000);
 }
 
 // ---------------- View 02: Benchmark Workbench ----------------
 
 function renderMethodHelpBox() {
-  const w = STATE.scoringWeights;
-  const m = STATE.trafficMix;
+  const w = STATE.scoringWeights, m = STATE.trafficMix;
   const box = document.getElementById("methodHelpBox");
   if (!box) return;
-  if (STATE.lang === "en") {
-    box.innerHTML = `<strong>Active Weights (${esc(STATE.workloadPreset)})</strong>: Speed ${w.speed} · Sticky Cache ${w.cache} · Tool ${w.tool} · Concurrency ${w.concurrency} · Anti-Spoof/Logic ${w.audit} · Long Context ${w.needle}.<br/><strong>100M Token Mix</strong>: Fresh In ${m.fresh_in}M + Output ${m.output}M + Cache Write ${m.cache_write}M + Reusable Prefix ${m.cache_reusable}M (unified in ${esc(STATE.displayCurrency)}). Customize in 05 Prefs.`;
-  } else {
-    box.innerHTML = `<strong>当前评分权重（${esc(STATE.workloadPreset)}）</strong>：速度 ${w.speed} · 粘滞缓存 ${w.cache} · Tool ${w.tool} · 并发 ${w.concurrency} · 防伪逻辑 ${w.audit} · 长文召回 ${w.needle}。<br/><strong>每亿 Token 流量配比</strong>：新输入 ${m.fresh_in}M + 输出 ${m.output}M + 缓写 ${m.cache_write}M + 复用上下文 ${m.cache_reusable}M（按 ${esc(STATE.displayCurrency)} 统一折算，可在「05 设置」自由定制）。`;
-  }
+  box.innerHTML = STATE.lang === "en"
+    ? `<strong>${esc(STATE.workloadPreset)}</strong>: Speed ${w.speed} · Cache ${w.cache} · Tool ${w.tool} · Conc ${w.concurrency} · Audit ${w.audit} · Needle ${w.needle} | Mix ${m.fresh_in}/${m.output}/${m.cache_write}/${m.cache_reusable}M (${esc(STATE.displayCurrency)})`
+    : `<strong>${esc(STATE.workloadPreset)}</strong>：速度 ${w.speed} · 缓存 ${w.cache} · Tool ${w.tool} · 并发 ${w.concurrency} · 防伪 ${w.audit} · 长文 ${w.needle} ｜ 配比 ${m.fresh_in}/${m.output}/${m.cache_write}/${m.cache_reusable}M（${esc(STATE.displayCurrency)}）`;
 }
 
 function toggleConfigTray(forceCollapsed) {
   const tray = document.getElementById("benchConfigTray");
   const btn = document.getElementById("toggleConfigBtn");
-  const collapsed = typeof forceCollapsed === "boolean"
-    ? tray.classList.toggle("collapsed", forceCollapsed)
-    : tray.classList.toggle("collapsed");
+  const collapsed = typeof forceCollapsed === "boolean" ? tray.classList.toggle("collapsed", forceCollapsed) : tray.classList.toggle("collapsed");
   btn.setAttribute("aria-expanded", String(!collapsed));
   btn.textContent = collapsed ? t("btn_tray_expand") : t("btn_tray_collapse");
 }
 
 function readBenchOptions() {
-  const tiers = [...document.querySelectorAll(".needle-chk:checked")].map((c) => Number(c.value));
   return {
     preset: STATE.preset,
     core_speed: document.getElementById("optSpeed").checked,
@@ -786,7 +840,7 @@ function readBenchOptions() {
     concurrency: Number(document.getElementById("optConcNum").value || 5),
     audit_pack: document.getElementById("optAudit").checked,
     agentic_loop: document.getElementById("optAgentic").checked,
-    needle_tiers: tiers,
+    needle_tiers: [...document.querySelectorAll(".needle-chk:checked")].map((c) => Number(c.value)),
   };
 }
 
@@ -820,26 +874,22 @@ function updateBenchCostPreview() {
   document.getElementById("selectAllProfilesBtn").textContent = allReadyChecked ? t("btn_unselect_all") : t("btn_select_all_ready");
 
   const preview = document.getElementById("benchCostPreview");
-  const summaryEl = document.getElementById("benchPresetSummary");
-  const compactMod = document.getElementById("modulesCompactSummary");
-
   const isEn = STATE.lang === "en";
   const parts = [];
   if (opt.core_speed) parts.push(isEn ? "Speed" : "速度");
-  if (opt.core_cache) parts.push(isEn ? `${opt.cache_rounds}T Cache` : `${opt.cache_rounds}轮缓存`);
+  if (opt.core_cache) parts.push(isEn ? `${opt.cache_rounds}T` : `${opt.cache_rounds}轮缓存`);
   if (opt.core_tool) parts.push("Tool");
-  if (opt.core_concurrency) parts.push(isEn ? `${opt.concurrency}× Conc` : `${opt.concurrency}并发`);
-  if (opt.audit_pack) parts.push(isEn ? "Audit" : "防伪审计");
-  if (opt.agentic_loop) parts.push("Agentic");
-  if (opt.needle_tiers.length) parts.push(`${isEn ? "Needle" : "捞针"} ${opt.needle_tiers.join("/")}K`);
+  if (opt.core_concurrency) parts.push(`${opt.concurrency}×`);
+  if (opt.audit_pack) parts.push(isEn ? "Audit" : "防伪");
+  if (opt.agentic_loop) parts.push("Agent");
+  if (opt.needle_tiers.length) parts.push(`${opt.needle_tiers.join("/")}K`);
   const desc = parts.length ? parts.join(" · ") : "-";
-  summaryEl.textContent = desc;
-  compactMod.textContent = desc;
+  document.getElementById("benchPresetSummary").textContent = desc;
+  document.getElementById("modulesCompactSummary").textContent = desc;
 
   const startBtn = document.getElementById("startBenchBtn");
   resetBenchConfirmState();
   const running = Boolean(STATE.benchPollTimer);
-
   if (!checkedIds.length || !parts.length) {
     preview.textContent = !checkedIds.length ? t("preview_pick_station") : t("preview_pick_mod");
     preview.classList.remove("warn");
@@ -851,9 +901,7 @@ function updateBenchCostPreview() {
 
   if (!running) startBtn.disabled = false;
   const { inTok, outTok } = estimateTokensPerStation(opt);
-  let totalDisp = 0;
-  let totalUsd = 0;
-  let placeholderWarn = 0;
+  let totalDisp = 0, totalUsd = 0, placeholderWarn = 0;
   for (const id of checkedIds) {
     const p = STATE.profiles.find((x) => x.id === id);
     if (!p) continue;
@@ -869,13 +917,10 @@ function updateBenchCostPreview() {
   startBtn.dataset.estDisp = costStr;
   startBtn.dataset.phCount = String(placeholderWarn);
 
-  if (placeholderWarn > 0) {
-    preview.textContent = t("preview_with_ph", { ph: placeholderWarn, k: tokK, cost: costStr });
-    preview.classList.add("warn");
-  } else {
-    preview.textContent = t("preview_ready", { n: checkedIds.length, k: tokK, cost: costStr });
-    preview.classList.toggle("warn", totalUsd >= 0.15);
-  }
+  preview.textContent = placeholderWarn > 0
+    ? t("preview_with_ph", { ph: placeholderWarn, k: tokK, cost: costStr })
+    : t("preview_ready", { n: checkedIds.length, k: tokK, cost: costStr });
+  preview.classList.toggle("warn", placeholderWarn > 0 || totalUsd >= 0.15);
   updateHeaderContext();
 }
 
@@ -893,7 +938,6 @@ function applyPreset(preset) {
   const panel = document.getElementById("moduleChecksPanel");
   const compact = document.getElementById("modulesCompactSummary");
   const toggleBtn = document.getElementById("toggleModulesBtn");
-
   if (preset === "quick") {
     document.getElementById("optSpeed").checked = true;
     document.getElementById("optCache").checked = true;
@@ -904,9 +948,7 @@ function applyPreset(preset) {
     document.getElementById("optAudit").checked = true;
     document.getElementById("optAgentic").checked = false;
     document.querySelectorAll(".needle-chk").forEach((c) => { c.checked = c.value === "16"; });
-    panel.classList.add("hidden");
-    compact.classList.remove("hidden");
-    toggleBtn.textContent = t("btn_expand_mod");
+    panel.classList.add("hidden"); compact.classList.remove("hidden"); toggleBtn.textContent = t("btn_expand_mod");
   } else if (preset === "deep") {
     document.getElementById("optSpeed").checked = true;
     document.getElementById("optCache").checked = true;
@@ -917,13 +959,9 @@ function applyPreset(preset) {
     document.getElementById("optAudit").checked = true;
     document.getElementById("optAgentic").checked = true;
     document.querySelectorAll(".needle-chk").forEach((c) => { c.checked = c.value === "32" || c.value === "64"; });
-    panel.classList.add("hidden");
-    compact.classList.remove("hidden");
-    toggleBtn.textContent = t("btn_expand_mod");
+    panel.classList.add("hidden"); compact.classList.remove("hidden"); toggleBtn.textContent = t("btn_expand_mod");
   } else {
-    panel.classList.remove("hidden");
-    compact.classList.add("hidden");
-    toggleBtn.textContent = t("btn_collapse_mod");
+    panel.classList.remove("hidden"); compact.classList.add("hidden"); toggleBtn.textContent = t("btn_collapse_mod");
   }
   updateBenchCostPreview();
 }
@@ -939,7 +977,7 @@ function renderCacheMicroBars(rounds, status) {
   const bars = rounds.map((pct, i) => {
     const h = Math.max(15, Math.min(100, Math.round(pct)));
     const cls = i === 0 ? "" : (pct >= 80 ? "hi" : (pct >= 35 ? "mid" : "lo"));
-    return `<span class="cache-bar-col ${cls}" style="height:${h}%" title="R${i + 1}: ${pct}%"></span>`;
+    return `<span class="cache-bar-col ${cls}" style="height:${h}%;--bar-idx:${i}" title="R${i + 1}: ${pct}%"></span>`;
   }).join("");
   return `<div><span class="cache-inline"><span class="cache-bars" aria-hidden="true">${bars}</span>${statusTag(status)}</span><div class="sub-meta">${rounds.map((x) => `${Math.round(x)}%`).join("→")}</div></div>`;
 }
@@ -947,7 +985,10 @@ function renderCacheMicroBars(rounds, status) {
 function selectBenchRun(id, switchToDiag = true) {
   STATE.benchInspectingId = id;
   const r = STATE.benchResults.find((x) => x.id === id) || null;
-  document.getElementById("benchDiagPanel").innerHTML = renderRunInspectorHTML(r, "bench");
+  const panel = document.getElementById("benchDiagPanel");
+  panel.innerHTML = renderRunInspectorHTML(r, "bench");
+  const scoreEl = panel.querySelector("[data-count-score]");
+  if (scoreEl && r) animateCountUp(scoreEl, Number(scoreEl.dataset.countScore), { duration: 280 });
   document.getElementById("benchJsonBox").textContent = r ? JSON.stringify({ summary: r.summary, details: r.details }, null, 2) : "-";
   document.querySelectorAll("#benchResultsBody tr[data-run-id]").forEach((tr) => {
     tr.classList.toggle("selected-row", Number(tr.dataset.runId) === id);
@@ -1011,20 +1052,19 @@ async function pollBenchmark() {
       logBox.scrollTop = logBox.scrollHeight;
     }
 
+    document.getElementById("benchCommandBand").classList.toggle("is-running", Boolean(st.running));
     document.getElementById("benchProgressLabel").textContent = `${st.progress} / ${st.total}`;
     document.getElementById("benchStatusText").textContent = st.running
       ? t("status_running", { sec: fmtNum(st.elapsed, 0), name: st.current_name || "...", done: st.progress, total: st.total })
       : (st.cancelled ? t("status_aborted") : t("status_done"));
 
     const results = st.results || [];
-    if (results.length > STATE.renderedResultCount) {
-      renderBenchResults(results);
-      STATE.renderedResultCount = results.length;
-    }
+    if (results.length > STATE.renderedResultCount) { renderBenchResults(results); STATE.renderedResultCount = results.length; }
 
     if (!st.running) {
       clearInterval(STATE.benchPollTimer);
       STATE.benchPollTimer = null;
+      document.getElementById("benchCommandBand").classList.remove("is-running");
       document.getElementById("stopBenchBtn").classList.add("hidden");
       updateBenchCostPreview();
       STATE.runs = await callApi("list_runs", STATE.historyFilter);
@@ -1035,41 +1075,33 @@ async function pollBenchmark() {
   } catch (err) {
     clearInterval(STATE.benchPollTimer);
     STATE.benchPollTimer = null;
+    document.getElementById("benchCommandBand").classList.remove("is-running");
     document.getElementById("stopBenchBtn").classList.add("hidden");
     updateBenchCostPreview();
     showToast(String(err), true);
   }
 }
 
-// ---------------- View 03: Blind Arena & Custom Prompt Library ----------------
+// ---------------- View 03: Blind Arena ----------------
 
-function getActiveBuiltinPrompts() {
-  return STATE.blindPromptsByLang[STATE.lang] || STATE.blindPromptsByLang["zh-CN"] || [];
-}
+function getActiveBuiltinPrompts() { return STATE.blindPromptsByLang[STATE.lang] || STATE.blindPromptsByLang["zh-CN"] || []; }
 
 function renderBlindPrompts() {
   const sel = document.getElementById("blindPresetSelect");
   const prevVal = sel.value;
   const builtins = getActiveBuiltinPrompts();
   let html = builtins.map((p, idx) => `<option value="b:${idx}">${esc(p.title)}</option>`).join("");
-  if (STATE.customPrompts.length) {
-    html += STATE.customPrompts.map((cp) => `<option value="c:${cp.id}">[Saved] ${esc(cp.title)}</option>`).join("");
-  }
-  html += `<option value="custom">${STATE.lang === "en" ? "Custom Prompt..." : "自定义题目..."}</option>`;
+  if (STATE.customPrompts.length) html += STATE.customPrompts.map((cp) => `<option value="c:${cp.id}">[Saved] ${esc(cp.title)}</option>`).join("");
+  html += `<option value="custom">${STATE.lang === "en" ? "Custom..." : "自定义..."}</option>`;
   sel.innerHTML = html;
-
-  if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
-    sel.value = prevVal;
-  } else if (builtins.length) {
-    sel.value = "b:0";
-  }
+  if (prevVal && [...sel.options].some((o) => o.value === prevVal)) sel.value = prevVal;
+  else if (builtins.length) sel.value = "b:0";
   syncBlindPromptSelection();
 }
 
 function syncBlindPromptSelection() {
   const val = document.getElementById("blindPresetSelect").value;
-  const delBtn = document.getElementById("delCustomPromptBtn");
-  delBtn.classList.toggle("hidden", !val.startsWith("c:"));
+  document.getElementById("delCustomPromptBtn").classList.toggle("hidden", !val.startsWith("c:"));
   if (val.startsWith("b:")) {
     const p = getActiveBuiltinPrompts()[Number(val.slice(2))];
     if (p) document.getElementById("blindPromptInput").value = p.prompt;
@@ -1088,9 +1120,7 @@ function renderBlindResult() {
   document.getElementById("blindBLabel").textContent = masked ? t("blind_masked_b") : b.right_name;
   document.getElementById("blindBModel").textContent = masked ? "" : ` · ${b.right_model}`;
 
-  const fmtM = (r) => r.ok
-    ? `TTFB ${fmtNum(r.ttfb, 2)}s | ${fmtNum(r.total, 2)}s | ${fmtNum(r.tps, 1)} t/s | ${r.output_tokens} tok`
-    : `FAIL: ${r.error}`;
+  const fmtM = (r) => r.ok ? `TTFB ${fmtNum(r.ttfb, 2)}s · ${fmtNum(r.tps, 1)} t/s · ${r.output_tokens} tok` : `FAIL: ${r.error}`;
   document.getElementById("blindAMetrics").textContent = fmtM(b.left);
   document.getElementById("blindBMetrics").textContent = fmtM(b.right);
   document.getElementById("blindAOutput").innerHTML = b.left.ok ? renderSafeMarkdown(b.left.text) : `<p class="tag tag-fail">${esc(b.left.error)}</p>`;
@@ -1098,18 +1128,11 @@ function renderBlindResult() {
 
   const diffStrip = document.getElementById("blindDiffStrip");
   if (b.left.ok && b.right.ok) {
-    const isEn = STATE.lang === "en";
-    const ttfbDiff = b.left.ttfb < b.right.ttfb
-      ? (isEn ? `TTFB: A ${Math.round((1 - b.left.ttfb / b.right.ttfb) * 100)}% faster` : `首字速度：A 快 ${Math.round((1 - b.left.ttfb / b.right.ttfb) * 100)}%`)
-      : (isEn ? `TTFB: B ${Math.round((1 - b.right.ttfb / b.left.ttfb) * 100)}% faster` : `首字速度：B 快 ${Math.round((1 - b.right.ttfb / b.left.ttfb) * 100)}%`);
-    const tpsDiff = b.left.tps >= b.right.tps
-      ? (isEn ? `TPS: A +${Math.round((b.left.tps / Math.max(b.right.tps, 0.1) - 1) * 100)}%` : `吞吐速率：A 高 ${Math.round((b.left.tps / Math.max(b.right.tps, 0.1) - 1) * 100)}%`)
-      : (isEn ? `TPS: B +${Math.round((b.right.tps / Math.max(b.left.tps, 0.1) - 1) * 100)}%` : `吞吐速率：B 高 ${Math.round((b.right.tps / Math.max(b.left.tps, 0.1) - 1) * 100)}%`);
+    const ttfbDiff = b.left.ttfb < b.right.ttfb ? `TTFB: A -${Math.round((1 - b.left.ttfb / b.right.ttfb) * 100)}%` : `TTFB: B -${Math.round((1 - b.right.ttfb / b.left.ttfb) * 100)}%`;
+    const tpsDiff = b.left.tps >= b.right.tps ? `TPS: A +${Math.round((b.left.tps / Math.max(b.right.tps, 0.1) - 1) * 100)}%` : `TPS: B +${Math.round((b.right.tps / Math.max(b.left.tps, 0.1) - 1) * 100)}%`;
     diffStrip.innerHTML = `${tagHtml(t("blind_speed_tag"), "accent")} <span class="mono">${esc(ttfbDiff)}</span> · <span class="mono">${esc(tpsDiff)}</span>`;
     diffStrip.classList.remove("hidden");
-  } else {
-    diffStrip.classList.add("hidden");
-  }
+  } else diffStrip.classList.add("hidden");
 
   document.getElementById("revealBlindBtn").classList.toggle("hidden", !masked);
   const voted = Boolean(b.winner);
@@ -1129,20 +1152,15 @@ function renderBlindHistory() {
     return;
   }
   const wins = {};
-  for (const h of STATE.blindHistory) {
-    if (h.winner && h.winner !== "平局" && h.winner !== "Tie") wins[h.winner] = (wins[h.winner] || 0) + 1;
-  }
-  const topWins = Object.entries(wins).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ${v}W`).join(" · ");
-  summary.textContent = topWins || "-";
-
+  for (const h of STATE.blindHistory) if (h.winner && h.winner !== "平局" && h.winner !== "Tie") wins[h.winner] = (wins[h.winner] || 0) + 1;
+  summary.textContent = Object.entries(wins).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ${v}W`).join(" · ") || "-";
   tbody.innerHTML = STATE.blindHistory.map((h) => `
     <tr>
       <td class="mono muted nowrap">${fmtTime(h.created_at)}</td>
       <td>${esc(h.prompt_title)}</td>
       <td class="mono">${esc(h.left_name)} <span class="muted">vs</span> ${esc(h.right_name)}</td>
       <td>${h.winner ? tagHtml(h.winner, (h.winner === "平局" || h.winner === "Tie") ? "mute" : "accent") : tagHtml(t("blind_unvoted"), "mute")}</td>
-    </tr>
-  `).join("");
+    </tr>`).join("");
   updateHeaderContext();
 }
 
@@ -1151,22 +1169,19 @@ async function pollBlind() {
     const st = await callApi("get_blind_status");
     document.getElementById("blindElapsedLabel").textContent = st.running ? `${fmtNum(st.elapsed, 0)}s` : "";
     if (!st.running) {
-      clearInterval(STATE.blindPollTimer);
-      STATE.blindPollTimer = null;
+      clearInterval(STATE.blindPollTimer); STATE.blindPollTimer = null;
       document.getElementById("runBlindBtn").disabled = false;
       document.getElementById("stopBlindBtn").classList.add("hidden");
       if (st.cancelled) return;
       if (st.error) { showToast(st.error, true); return; }
-      STATE.activeBlind = st.result;
-      STATE.revealedBlind = false;
+      STATE.activeBlind = st.result; STATE.revealedBlind = false;
       renderBlindResult();
       const boot = await callApi("get_bootstrap");
       STATE.blindHistory = boot.blind_history || [];
       renderBlindHistory();
     }
   } catch (err) {
-    clearInterval(STATE.blindPollTimer);
-    STATE.blindPollTimer = null;
+    clearInterval(STATE.blindPollTimer); STATE.blindPollTimer = null;
     document.getElementById("runBlindBtn").disabled = false;
     document.getElementById("stopBlindBtn").classList.add("hidden");
     showToast(String(err), true);
@@ -1179,65 +1194,55 @@ function renderHistoryKpis() {
   const strip = document.getElementById("historyKpiStrip");
   if (!STATE.runs.length) {
     strip.innerHTML = `
-      <div class="kpi-cell"><div class="kpi-label">${esc(t("kpi_top_score"))}</div><div class="kpi-value">-</div><div class="kpi-sub">${esc(t("kpi_wait_first"))}</div></div>
-      <div class="kpi-cell"><div class="kpi-label">${esc(t("kpi_min_bill"))}</div><div class="kpi-value">-</div><div class="kpi-sub">${esc(STATE.displayCurrency)}</div></div>
-      <div class="kpi-cell"><div class="kpi-label">${esc(t("kpi_peak_speed"))}</div><div class="kpi-value">-</div><div class="kpi-sub">-</div></div>
-      <div class="kpi-cell"><div class="kpi-label">${esc(t("kpi_anomaly"))}</div><div class="kpi-value">0</div><div class="kpi-sub">SQLite</div></div>`;
+      <div class="kpi-cell tilt-card"><div class="kpi-label">${esc(t("kpi_top_score"))}</div><div class="kpi-value">-</div><div class="kpi-sub">${esc(t("kpi_wait_first"))}</div></div>
+      <div class="kpi-cell tilt-card"><div class="kpi-label">${esc(t("kpi_min_bill"))}</div><div class="kpi-value">-</div><div class="kpi-sub">${esc(STATE.displayCurrency)}</div></div>
+      <div class="kpi-cell tilt-card"><div class="kpi-label">${esc(t("kpi_peak_speed"))}</div><div class="kpi-value">-</div><div class="kpi-sub">-</div></div>
+      <div class="kpi-cell tilt-card"><div class="kpi-label">${esc(t("kpi_anomaly"))}</div><div class="kpi-value">0</div><div class="kpi-sub">SQLite</div></div>`;
     return;
   }
 
   const bestScoreRun = [...STATE.runs].sort((a, b) => ((b.summary?.overall_score || 0) - (a.summary?.overall_score || 0)))[0];
   const pricedRuns = STATE.runs.filter((r) => r.summary?.cost_estimate?.has_price);
-  const cheapestRun = pricedRuns.length
-    ? [...pricedRuns].sort((a, b) => costInDisplayCurrency(a.summary.cost_estimate) - costInDisplayCurrency(b.summary.cost_estimate))[0]
-    : null;
+  const cheapestRun = pricedRuns.length ? [...pricedRuns].sort((a, b) => costInDisplayCurrency(a.summary.cost_estimate) - costInDisplayCurrency(b.summary.cost_estimate))[0] : null;
   const fastestRun = [...STATE.runs].sort((a, b) => ((b.summary?.tps || 0) - (a.summary?.tps || 0)))[0];
-  const flakyRuns = STATE.runs.filter((r) => {
-    const st = r.summary?.cache_status || "";
-    return st === "FLAKY" || st === "NO_CACHE";
-  });
+  const flakyRuns = STATE.runs.filter((r) => ["FLAKY", "NO_CACHE"].includes(r.summary?.cache_status || ""));
 
-  const cheapVal = cheapestRun
-    ? fmtDisplayCost(cheapestRun.summary.cost_estimate.effective_100m, cheapestRun.summary.cost_estimate.currency)
-    : "-";
+  const cheapVal = cheapestRun ? fmtDisplayCost(cheapestRun.summary.cost_estimate.effective_100m, cheapestRun.summary.cost_estimate.currency) : "-";
   const coverN = new Set(STATE.runs.map((r) => r.profile_name)).size;
   const anomalyVal = flakyRuns.length ? t("kpi_anomaly_cnt", { n: flakyRuns.length }) : t("kpi_all_green", { n: STATE.runs.length });
   const anomalySub = flakyRuns.length ? `${flakyRuns[0].profile_name} · ${t("kpi_cover", { n: coverN })}` : t("kpi_cover", { n: coverN });
 
   strip.innerHTML = `
-    <div class="kpi-cell">
+    <div class="kpi-cell tilt-card">
       <div class="kpi-label">${esc(t("kpi_top_score"))}</div>
-      <div class="kpi-value">${bestScoreRun.summary?.overall_score ?? 0} <span style="font-size:14px;opacity:0.65">/ 100</span></div>
-      <div class="kpi-sub">${esc(bestScoreRun.profile_name)} · ${esc(bestScoreRun.model)}</div>
+      <div class="kpi-value"><span id="kpiBestScoreNum">${bestScoreRun.summary?.overall_score ?? 0}</span> <span style="font-size:14px;opacity:0.65">/ 100</span></div>
+      <div class="kpi-sub">${esc(bestScoreRun.profile_name)}</div>
     </div>
-    <div class="kpi-cell">
+    <div class="kpi-cell tilt-card">
       <div class="kpi-label">${esc(t("kpi_min_bill"))} (${esc(STATE.displayCurrency)})</div>
       <div class="kpi-value">${cheapVal}</div>
       <div class="kpi-sub">${cheapestRun ? esc(cheapestRun.profile_name) : esc(t("price_unset"))}</div>
     </div>
-    <div class="kpi-cell">
+    <div class="kpi-cell tilt-card">
       <div class="kpi-label">${esc(t("kpi_peak_speed"))}</div>
-      <div class="kpi-value">${fmtNum(fastestRun.summary?.tps, 1)} <span style="font-size:14px;opacity:0.65">t/s</span></div>
-      <div class="kpi-sub">${esc(fastestRun.profile_name)} · TTFB ${fmtNum(fastestRun.summary?.ttfb, 2)}s</div>
+      <div class="kpi-value"><span id="kpiPeakTpsNum">${fmtNum(fastestRun.summary?.tps, 1)}</span> <span style="font-size:14px;opacity:0.65">t/s</span></div>
+      <div class="kpi-sub">${esc(fastestRun.profile_name)}</div>
     </div>
-    <div class="kpi-cell">
+    <div class="kpi-cell tilt-card">
       <div class="kpi-label">${esc(t("kpi_anomaly"))}</div>
       <div class="kpi-value ${flakyRuns.length ? "alert-val" : ""}">${esc(anomalyVal)}</div>
       <div class="kpi-sub">${esc(anomalySub)}</div>
     </div>`;
+
+  animateCountUp(document.getElementById("kpiBestScoreNum"), bestScoreRun.summary?.overall_score ?? 0, { duration: 300 });
+  animateCountUp(document.getElementById("kpiPeakTpsNum"), fastestRun.summary?.tps ?? 0, { digits: 1, duration: 340 });
 }
 
 function updateSortIndicators() {
   document.querySelectorAll("#view-history th .sort-btn").forEach((btn) => {
-    const th = btn.closest("th");
-    const ind = btn.querySelector(".sort-ind");
-    if (btn.dataset.sort === STATE.historySort.key) {
-      th.setAttribute("aria-sort", STATE.historySort.asc ? "ascending" : "descending");
-      ind.textContent = STATE.historySort.asc ? "↑" : "↓";
-    } else {
-      th.setAttribute("aria-sort", "none");
-      ind.textContent = "⇅";
-    }
+    const th = btn.closest("th"), ind = btn.querySelector(".sort-ind");
+    if (btn.dataset.sort === STATE.historySort.key) { th.setAttribute("aria-sort", STATE.historySort.asc ? "ascending" : "descending"); ind.textContent = STATE.historySort.asc ? "↑" : "↓"; }
+    else { th.setAttribute("aria-sort", "none"); ind.textContent = "⇅"; }
   });
 }
 
@@ -1264,7 +1269,10 @@ function sortRunsList(list) {
 function showRunDetail(id) {
   const r = STATE.runs.find((x) => x.id === id) || null;
   STATE.inspectingRunId = r ? r.id : null;
-  document.getElementById("historyDiagPanel").innerHTML = renderRunInspectorHTML(r, "history");
+  const panel = document.getElementById("historyDiagPanel");
+  panel.innerHTML = renderRunInspectorHTML(r, "history");
+  const scoreEl = panel.querySelector("[data-count-score]");
+  if (scoreEl && r) animateCountUp(scoreEl, Number(scoreEl.dataset.countScore), { duration: 280 });
   document.getElementById("historyJsonBox").textContent = r ? JSON.stringify({ summary: r.summary, details: r.details }, null, 2) : "-";
   document.getElementById("historyInspectTime").textContent = r ? fmtTime(r.created_at) : "-";
   document.querySelectorAll("#historyTableBody tr[data-run-id]").forEach((tr) => {
@@ -1280,18 +1288,14 @@ function renderHistory() {
     tbody.innerHTML = STATE.historyFilter
       ? `<tr><td colspan="8" class="empty-cell">${esc(t("empty_history_match", { q: STATE.historyFilter }))} <button type="button" class="btn-link" data-action="clear-filter">${esc(t("btn_clear_filter"))}</button></td></tr>`
       : `<tr><td colspan="8" class="empty-cell">${esc(t("empty_history"))}</td></tr>`;
-    showRunDetail(null);
-    updateHistoryExportButton();
-    updateHeaderContext();
-    return;
+    showRunDetail(null); updateHistoryExportButton(); updateHeaderContext(); return;
   }
 
   const sorted = sortRunsList(STATE.runs);
   if (!STATE.runs.some((x) => x.id === STATE.inspectingRunId)) STATE.inspectingRunId = sorted[0].id;
 
   tbody.innerHTML = sorted.map((r) => {
-    const s = r.summary || {};
-    const c = s.cost_estimate || {};
+    const s = r.summary || {}, c = s.cost_estimate || {};
     const costTxt = c.has_price ? fmtDisplayCost(c.effective_100m, c.currency) : "-";
     const rowCls = STATE.inspectingRunId === r.id ? "selected-row" : "";
     return `
@@ -1303,7 +1307,7 @@ function renderHistory() {
         <td class="num nowrap">${s.ttfb != null ? fmtNum(s.ttfb, 2) + "s" : "-"} / ${s.tps != null ? fmtNum(s.tps, 1) : "-"}</td>
         <td>${renderCacheMicroBars(s.cache_rounds, s.cache_status)}</td>
         <td class="num nowrap"><strong>${costTxt}</strong></td>
-        <td><div class="action-cell"><button type="button" class="btn-danger-link" data-action="delete" data-id="${r.id}">${esc(t("btn_delete"))}</button></div></td>
+        <td class="num"><div class="row-actions-reveal"><button type="button" class="btn-danger-link" data-action="delete" data-id="${r.id}">${esc(t("btn_delete"))}</button></div></td>
       </tr>`;
   }).join("");
 
@@ -1312,7 +1316,7 @@ function renderHistory() {
   updateHeaderContext();
 }
 
-// ---------------- View 05: Multi-Theme Gallery & Personalization ----------------
+// ---------------- View 05: Theme Gallery & Personalization ----------------
 
 function renderThemeGallery() {
   const grid = document.getElementById("themeGalleryGrid");
@@ -1321,7 +1325,7 @@ function renderThemeGallery() {
     const active = th.id === STATE.themePreset ? "active" : "";
     const sw = th.swatches.map((hex) => `<span class="theme-swatch" style="background:${hex}"></span>`).join("");
     return `
-      <button type="button" class="theme-card ${active}" data-theme-id="${th.id}">
+      <button type="button" class="theme-card tilt-card ${active}" data-theme-id="${th.id}">
         <div class="theme-swatches">${sw}</div>
         <div class="theme-card-name">${esc(th.name[STATE.lang] || th.name["zh-CN"])}</div>
         <div class="theme-card-desc">${esc(th.desc[STATE.lang] || th.desc["zh-CN"])}</div>
@@ -1365,33 +1369,57 @@ function syncPersonalizationInputs() {
 }
 
 function updateWeightSumReadout() {
-  const sum = ["wSpeed", "wCache", "wTool", "wConc", "wAudit", "wNeedle"]
-    .reduce((acc, id) => acc + Math.max(0, Number(document.getElementById(id).value || 0)), 0);
-  document.getElementById("weightSumLabel").textContent = `Sum: ${sum} (auto-normalized → 100)`;
+  const sum = ["wSpeed", "wCache", "wTool", "wConc", "wAudit", "wNeedle"].reduce((a, id) => a + Math.max(0, Number(document.getElementById(id).value || 0)), 0);
+  document.getElementById("weightSumLabel").textContent = `Sum: ${sum} → 100`;
 }
 
 async function handleExportResult(res, mime = "text/plain;charset=utf-8") {
   if (!res.ok) { showToast(res.error || "Export failed", true); return; }
-  if (res.path) {
-    showToast(t("toast_exported", { name: res.path }), false, res.path);
-  } else if (res.content != null) {
-    triggerBrowserDownload(res.filename || "relaybench_export.txt", res.content, mime);
-    showToast(t("toast_exported", { name: res.filename || "download" }));
-  }
+  if (res.path) showToast(t("toast_exported", { name: res.path }), false, res.path);
+  else if (res.content != null) { triggerBrowserDownload(res.filename || "relaybench_export.txt", res.content, mime); showToast(t("toast_exported", { name: res.filename || "download" })); }
 }
 
 // ---------------- Event Bindings ----------------
 
+function stepRowSelection(delta) {
+  if (STATE.currentView === "bench" && STATE.benchResults.length) {
+    const idx = STATE.benchResults.findIndex((r) => r.id === STATE.benchInspectingId);
+    const next = Math.max(0, Math.min(STATE.benchResults.length - 1, (idx < 0 ? 0 : idx) + delta));
+    selectBenchRun(STATE.benchResults[next].id, true);
+  } else if (STATE.currentView === "history" && STATE.runs.length) {
+    const sorted = sortRunsList(STATE.runs);
+    const idx = sorted.findIndex((r) => r.id === STATE.inspectingRunId);
+    const next = Math.max(0, Math.min(sorted.length - 1, (idx < 0 ? 0 : idx) + delta));
+    showRunDetail(sorted[next].id);
+  }
+}
+
 function bindEvents() {
-  document.querySelectorAll(".nav-item").forEach((b) => {
-    b.addEventListener("click", () => switchView(b.dataset.view));
-  });
+  initGlobalTiltDelegation();
 
-  document.querySelectorAll(".itab").forEach((b) => {
-    b.addEventListener("click", () => setInspectorTab(b.dataset.scope, b.dataset.tab));
-  });
+  document.querySelectorAll(".nav-item").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
+  document.querySelectorAll(".itab").forEach((b) => b.addEventListener("click", () => setInspectorTab(b.dataset.scope, b.dataset.tab)));
+  document.querySelectorAll(".stab").forEach((b) => b.addEventListener("click", () => switchSettingsTab(b.dataset.stab)));
 
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+1..5, Ctrl+Enter, ↑/↓ row nav, Esc)
   document.addEventListener("keydown", (e) => {
+    const tag = (e.target.tagName || "").toLowerCase();
+    const inInput = tag === "input" || tag === "textarea" || tag === "select";
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (STATE.cmdOpen) closeCmdPalette(); else openCmdPalette();
+      return;
+    }
+
+    if (STATE.cmdOpen) {
+      if (e.key === "Escape") { e.preventDefault(); closeCmdPalette(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); STATE.cmdActiveIdx = Math.min(STATE.cmdItems.length - 1, STATE.cmdActiveIdx + 1); renderCmdList(document.getElementById("cmdSearchInput").value); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); STATE.cmdActiveIdx = Math.max(0, STATE.cmdActiveIdx - 1); renderCmdList(document.getElementById("cmdSearchInput").value); }
+      else if (e.key === "Enter") { e.preventDefault(); execCmdAt(STATE.cmdActiveIdx); }
+      return;
+    }
+
     if (e.ctrlKey && !e.shiftKey && !e.altKey) {
       if (e.key === "Enter") {
         if (isDrawerOpen()) { e.preventDefault(); document.getElementById("profileForm").requestSubmit(); }
@@ -1403,88 +1431,73 @@ function bindEvents() {
       if (map[e.key]) { e.preventDefault(); switchView(map[e.key]); }
     } else if (e.key === "Escape" && isDrawerOpen()) {
       requestCloseEditorDrawer();
+    } else if (!inInput && !isDrawerOpen() && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      if (STATE.currentView === "bench" || STATE.currentView === "history") {
+        e.preventDefault();
+        stepRowSelection(e.key === "ArrowDown" ? 1 : -1);
+      }
     }
+  });
+
+  // Command palette UI events
+  document.getElementById("cmdOpenBtn").addEventListener("click", openCmdPalette);
+  document.getElementById("cmdBackdrop").addEventListener("click", closeCmdPalette);
+  document.getElementById("cmdSearchInput").addEventListener("input", (e) => { STATE.cmdActiveIdx = 0; renderCmdList(e.target.value); });
+  document.getElementById("cmdList").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-cmd-idx]");
+    if (btn) execCmdAt(Number(btn.dataset.cmdIdx));
   });
 
   document.getElementById("toastCloseBtn").addEventListener("click", () => document.getElementById("toastBar").classList.add("hidden"));
   document.getElementById("toastOpenDirBtn").addEventListener("click", async () => { if (STATE.lastExportPath) await callApi("open_path", STATE.lastExportPath); });
 
-  // Topbar: Proxy, Quick Theme, Mode, Language
+  // Topbar: Proxy, 1-click Mode Cycle, Language
   document.getElementById("proxyModeSelect").addEventListener("change", async (e) => {
-    const mode = e.target.value;
-    const isCustom = mode === "custom";
+    const mode = e.target.value, isCustom = mode === "custom";
     document.getElementById("customProxyInput").classList.toggle("hidden", !isCustom);
     document.getElementById("saveProxyBtn").classList.toggle("hidden", !isCustom);
-    if (!isCustom) {
-      const res = await callApi("save_settings", { proxy_mode: mode });
-      if (res.ok) { STATE.settings = res.settings; updateHeaderContext(); }
-    }
+    if (!isCustom) { const res = await callApi("save_settings", { proxy_mode: mode }); if (res.ok) { STATE.settings = res.settings; updateHeaderContext(); } }
   });
-
   document.getElementById("saveProxyBtn").addEventListener("click", async () => {
     const custom = document.getElementById("customProxyInput").value.trim();
-    if (!/^(https?|socks5h?):\/\/\S+$/i.test(custom)) { showToast("Invalid proxy URL (http:// / https:// / socks5://)", true); return; }
+    if (!/^(https?|socks5h?):\/\/\S+$/i.test(custom)) { showToast("Invalid proxy URL", true); return; }
     const res = await callApi("save_settings", { proxy_mode: "custom", custom_proxy: custom });
     if (res.ok) { STATE.settings = res.settings; showToast(`Proxy: ${custom}`); updateHeaderContext(); }
   });
 
-  document.getElementById("themePresetQuickSelect").addEventListener("change", async (e) => {
-    STATE.themePreset = e.target.value;
-    delete STATE.customTheme.accent;
+  document.getElementById("themeModeCycleBtn").addEventListener("click", async () => {
+    const order = ["auto", "light", "dark"];
+    STATE.themeMode = order[(order.indexOf(STATE.themeMode) + 1) % order.length];
     await persistThemeState();
   });
-
   document.getElementById("themeModeSelect").addEventListener("change", async (e) => {
     STATE.themeMode = e.target.value;
     await persistThemeState();
   });
+  document.getElementById("langToggleBtn").addEventListener("click", () => switchLanguage(STATE.lang === "zh-CN" ? "en" : "zh-CN"));
 
-  document.getElementById("langToggleBtn").addEventListener("click", () => {
-    switchLanguage(STATE.lang === "zh-CN" ? "en" : "zh-CN");
-  });
-
-  // View 01: Filters, Tags, Import/Export, Drawer
+  // View 01: Filters, Tags, Import/Export, Click-to-Copy, Quick Ping, Drawer
   document.querySelectorAll("#profileFilterPills .pill-btn").forEach((b) => {
     b.addEventListener("click", () => {
       STATE.profileFilter = b.dataset.filter;
-      document.querySelectorAll("#profileFilterPills .pill-btn").forEach((x) => {
-        const act = x.dataset.filter === STATE.profileFilter;
-        x.classList.toggle("active", act);
-        x.setAttribute("aria-pressed", String(act));
-      });
+      document.querySelectorAll("#profileFilterPills .pill-btn").forEach((x) => { const act = x.dataset.filter === STATE.profileFilter; x.classList.toggle("active", act); x.setAttribute("aria-pressed", String(act)); });
       renderProfiles();
     });
   });
-
   document.getElementById("profileTagFilterBar").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-tag]");
     if (!btn) return;
-    STATE.profileTagFilter = btn.dataset.tag;
+    STATE.profileTagFilter = STATE.profileTagFilter === btn.dataset.tag ? "" : btn.dataset.tag;
     renderProfiles();
   });
-
-  document.getElementById("exportProfilesBtn").addEventListener("click", async () => {
-    const res = await callApi("export_profiles_json");
-    await handleExportResult(res, "application/json;charset=utf-8");
-  });
-
-  document.getElementById("importProfilesBtn").addEventListener("click", () => {
-    document.getElementById("importProfilesFileInput").click();
-  });
-
+  document.getElementById("exportProfilesBtn").addEventListener("click", async () => handleExportResult(await callApi("export_profiles_json"), "application/json;charset=utf-8"));
+  document.getElementById("importProfilesBtn").addEventListener("click", () => document.getElementById("importProfilesFileInput").click());
   document.getElementById("importProfilesFileInput").addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    e.target.value = "";
+    const file = e.target.files?.[0]; if (!file) return;
+    const text = await file.text(); e.target.value = "";
     const res = await callApi("import_profiles_json", text);
-    if (res.ok) {
-      STATE.profiles = res.profiles;
-      renderProfiles();
-      showToast(t("toast_imported_profiles", { n: res.imported }));
-    } else {
-      showToast(res.error, true);
-    }
+    if (res.ok) { STATE.profiles = res.profiles; renderProfiles(); showToast(t("toast_imported_profiles", { n: res.imported })); }
+    else showToast(res.error, true);
   });
 
   document.getElementById("newProfileBtn").addEventListener("click", () => { resetProfileForm(); openEditorDrawer("new"); });
@@ -1493,19 +1506,19 @@ function bindEvents() {
   document.getElementById("editorBackdrop").addEventListener("click", requestCloseEditorDrawer);
   document.getElementById("pfProviderPreset").addEventListener("change", (e) => applyProviderPreset(e.target.value));
   document.getElementById("pfAllowEmptyKey").addEventListener("change", toggleAllowEmptyKeyUI);
-
   document.getElementById("toggleKeyVisBtn").addEventListener("click", (e) => {
-    const inp = document.getElementById("pfApiKey");
-    const showing = inp.type === "text";
-    inp.type = showing ? "password" : "text";
-    e.target.textContent = showing ? t("btn_show") : t("btn_hide");
+    const inp = document.getElementById("pfApiKey"), showing = inp.type === "text";
+    inp.type = showing ? "password" : "text"; e.target.textContent = showing ? t("btn_show") : t("btn_hide");
   });
 
   document.getElementById("profilesTableBody").addEventListener("click", (e) => {
+    const copyEl = e.target.closest(".copyable");
+    if (copyEl) { copyTextWithFeedback(copyEl.dataset.copy); return; }
     const btn = e.target.closest("button[data-action]");
     if (!btn) return;
     const id = Number(btn.dataset.id);
-    if (btn.dataset.action === "edit") loadProfileIntoForm(id, false);
+    if (btn.dataset.action === "ping") quickPingStation(id, btn);
+    else if (btn.dataset.action === "edit") loadProfileIntoForm(id, false);
     else if (btn.dataset.action === "clone") loadProfileIntoForm(id, true);
     else if (btn.dataset.action === "delete") {
       armDeleteButton(btn, async () => {
@@ -1517,7 +1530,7 @@ function bindEvents() {
 
   document.getElementById("fetchModelsBtn").addEventListener("click", async () => {
     const hint = document.getElementById("fetchModelsHint");
-    hint.textContent = "Fetching /v1/models ...";
+    hint.textContent = "Fetching...";
     const res = await callApi("fetch_profile_models", {
       id: document.getElementById("pfId").value || STATE.cloneFromId || null,
       protocol: document.getElementById("pfProtocol").value,
@@ -1526,13 +1539,8 @@ function bindEvents() {
       allow_empty_key: document.getElementById("pfAllowEmptyKey").checked,
       custom_headers: document.getElementById("pfCustomHeaders").value.trim() || "{}",
     });
-    if (res.ok) {
-      document.getElementById("fetchedModelsList").innerHTML = res.models.map((m) => `<option value="${esc(m)}"></option>`).join("");
-      hint.textContent = `${res.models.length} models fetched`;
-    } else {
-      hint.textContent = res.error;
-      showToast(res.error, true);
-    }
+    if (res.ok) { document.getElementById("fetchedModelsList").innerHTML = res.models.map((m) => `<option value="${esc(m)}"></option>`).join(""); hint.textContent = `${res.models.length} models`; }
+    else { hint.textContent = res.error; showToast(res.error, true); }
   });
 
   document.getElementById("profileForm").addEventListener("submit", async (e) => {
@@ -1556,41 +1564,29 @@ function bindEvents() {
       custom_headers: document.getElementById("pfCustomHeaders").value.trim() || "{}",
       notes: document.getElementById("pfNotes").value,
     });
-    if (res.ok) {
-      STATE.profiles = res.profiles;
-      forceCloseEditorDrawer();
-      renderProfiles();
-      showToast(t("toast_saved_profile"));
-    } else {
-      showToast(res.error, true);
-    }
+    if (res.ok) { STATE.profiles = res.profiles; forceCloseEditorDrawer(); renderProfiles(); showToast(t("toast_saved_profile")); }
+    else showToast(res.error, true);
   });
 
-  // View 02: Presets, Tag Select, Run & Export
+  // View 02
   document.querySelectorAll(".preset-btn").forEach((b) => b.addEventListener("click", () => applyPreset(b.dataset.preset)));
   document.getElementById("toggleConfigBtn").addEventListener("click", () => toggleConfigTray());
   document.getElementById("toggleMethodHelpBtn").addEventListener("click", () => document.getElementById("methodHelpBox").classList.toggle("hidden"));
   document.getElementById("toggleModulesBtn").addEventListener("click", (e) => {
-    const panel = document.getElementById("moduleChecksPanel");
-    const compact = document.getElementById("modulesCompactSummary");
-    const hidden = panel.classList.toggle("hidden");
-    compact.classList.toggle("hidden", !hidden);
+    const panel = document.getElementById("moduleChecksPanel"), compact = document.getElementById("modulesCompactSummary");
+    const hidden = panel.classList.toggle("hidden"); compact.classList.toggle("hidden", !hidden);
     e.target.textContent = hidden ? t("btn_expand_mod") : t("btn_collapse_mod");
   });
   document.getElementById("moduleChecksPanel").addEventListener("change", () => { setPresetActive("custom"); updateBenchCostPreview(); });
   document.getElementById("benchProfileList").addEventListener("change", updateBenchCostPreview);
-
   document.getElementById("benchTagSelectBar").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-bench-tag]");
-    if (!btn) return;
+    const btn = e.target.closest("button[data-bench-tag]"); if (!btn) return;
     const tag = btn.dataset.benchTag;
     document.querySelectorAll(".bench-prof-chk").forEach((c) => {
-      const tags = (c.dataset.tags || "").split(",").map((x) => x.trim());
-      if (tags.includes(tag) && c.dataset.placeholder === "0") c.checked = true;
+      if ((c.dataset.tags || "").split(",").map((x) => x.trim()).includes(tag) && c.dataset.placeholder === "0") c.checked = true;
     });
     updateBenchCostPreview();
   });
-
   document.getElementById("selectAllProfilesBtn").addEventListener("click", () => {
     const readyChks = [...document.querySelectorAll('.bench-prof-chk[data-placeholder="0"]')];
     const target = readyChks.length ? readyChks : [...document.querySelectorAll(".bench-prof-chk")];
@@ -1598,19 +1594,15 @@ function bindEvents() {
     target.forEach((c) => { c.checked = !allChecked; });
     updateBenchCostPreview();
   });
-
   document.getElementById("benchResultsBody").addEventListener("click", (e) => {
-    const tr = e.target.closest("tr[data-run-id]");
-    if (tr) selectBenchRun(Number(tr.dataset.runId), true);
+    const tr = e.target.closest("tr[data-run-id]"); if (tr) selectBenchRun(Number(tr.dataset.runId), true);
   });
-
   document.getElementById("startBenchBtn").addEventListener("click", async () => {
     const btn = document.getElementById("startBenchBtn");
     const ids = [...document.querySelectorAll(".bench-prof-chk:checked")].map((c) => Number(c.value));
     if (!ids.length) return;
     if (btn.dataset.needConfirm === "1" && btn.dataset.armed !== "1") {
-      btn.dataset.armed = "1";
-      btn.classList.add("confirming");
+      btn.dataset.armed = "1"; btn.classList.add("confirming");
       const ph = Number(btn.dataset.phCount || 0);
       btn.textContent = ph > 0 ? t("confirm_ph_run", { ph }) : t("confirm_high_cost", { cost: btn.dataset.estDisp });
       btn._armTimer = setTimeout(resetBenchConfirmState, 4000);
@@ -1619,77 +1611,48 @@ function bindEvents() {
     resetBenchConfirmState();
     const res = await callApi("start_benchmark", ids, readBenchOptions());
     if (!res.ok) { showToast(res.error, true); return; }
-    STATE.renderedLogCount = 0;
-    STATE.renderedResultCount = 0;
-    STATE.benchResults = [];
-    STATE.benchInspectingId = null;
+    STATE.renderedLogCount = 0; STATE.renderedResultCount = 0; STATE.benchResults = []; STATE.benchInspectingId = null;
     document.getElementById("benchLogBox").textContent = "";
     btn.disabled = true;
     document.getElementById("stopBenchBtn").classList.remove("hidden");
+    document.getElementById("benchCommandBand").classList.add("is-running");
     toggleConfigTray(true);
     setInspectorTab("bench", "logs");
     document.getElementById("benchResultsBody").innerHTML = `<tr><td colspan="5" class="empty-cell">${esc(t("bench_running_hint"))}</td></tr>`;
     STATE.benchPollTimer = setInterval(pollBenchmark, 450);
   });
-
   document.getElementById("stopBenchBtn").addEventListener("click", async () => { await callApi("stop_benchmark"); });
-
   document.getElementById("exportCurrentBtn").addEventListener("click", async () => {
     if (!STATE.currentBatchRunIds.length) return;
-    const fmt = document.getElementById("benchExportFmt").value;
-    const res = await callApi("export_runs", STATE.currentBatchRunIds, fmt, STATE.lang);
-    await handleExportResult(res);
+    await handleExportResult(await callApi("export_runs", STATE.currentBatchRunIds, document.getElementById("benchExportFmt").value, STATE.lang));
   });
 
-  // View 03: Blind Arena & Custom Prompt CRUD
+  // View 03
   document.getElementById("blindPresetSelect").addEventListener("change", syncBlindPromptSelection);
-
   document.getElementById("saveCustomPromptBtn").addEventListener("click", async () => {
     const titleInp = document.getElementById("customPromptTitleInput");
     const promptText = document.getElementById("blindPromptInput").value.trim();
-    if (!promptText) { showToast("Prompt text is empty", true); return; }
-    if (titleInp.classList.contains("hidden")) {
-      titleInp.classList.remove("hidden");
-      titleInp.value = "";
-      titleInp.focus();
-      return;
-    }
-    const title = titleInp.value.trim() || promptText.slice(0, 28);
-    const res = await callApi("save_custom_prompt", { title, prompt: promptText });
+    if (!promptText) { showToast("Prompt is empty", true); return; }
+    if (titleInp.classList.contains("hidden")) { titleInp.classList.remove("hidden"); titleInp.value = ""; titleInp.focus(); return; }
+    const res = await callApi("save_custom_prompt", { title: titleInp.value.trim() || promptText.slice(0, 28), prompt: promptText });
     if (res.ok) {
-      STATE.customPrompts = res.custom_prompts || [];
-      titleInp.classList.add("hidden");
-      renderBlindPrompts();
-      document.getElementById("blindPresetSelect").value = `c:${res.prompt.id}`;
-      syncBlindPromptSelection();
-      showToast(t("toast_prompt_saved"));
-    } else {
-      showToast(res.error, true);
-    }
+      STATE.customPrompts = res.custom_prompts || []; titleInp.classList.add("hidden"); renderBlindPrompts();
+      document.getElementById("blindPresetSelect").value = `c:${res.prompt.id}`; syncBlindPromptSelection(); showToast(t("toast_prompt_saved"));
+    } else showToast(res.error, true);
   });
-
   document.getElementById("delCustomPromptBtn").addEventListener("click", async () => {
-    const val = document.getElementById("blindPresetSelect").value;
-    if (!val.startsWith("c:")) return;
-    const id = Number(val.slice(2));
-    const res = await callApi("delete_custom_prompt", id);
-    if (res.ok) {
-      STATE.customPrompts = res.custom_prompts || [];
-      renderBlindPrompts();
-      showToast(t("toast_prompt_deleted"));
-    }
+    const val = document.getElementById("blindPresetSelect").value; if (!val.startsWith("c:")) return;
+    const res = await callApi("delete_custom_prompt", Number(val.slice(2)));
+    if (res.ok) { STATE.customPrompts = res.custom_prompts || []; renderBlindPrompts(); showToast(t("toast_prompt_deleted")); }
   });
-
   document.getElementById("runBlindBtn").addEventListener("click", async () => {
     const leftId = Number(document.getElementById("blindLeftSelect").value || 0);
     const rightId = Number(document.getElementById("blindRightSelect").value || 0);
-    if (leftId === rightId) { showToast("Station A and Station B must be different", true); return; }
+    if (leftId === rightId) { showToast("Pick two different stations", true); return; }
     const sel = document.getElementById("blindPresetSelect");
-    const promptTitle = sel.options[sel.selectedIndex]?.textContent || "Custom";
-    const promptText = document.getElementById("blindPromptInput").value.trim();
     const res = await callApi("start_blind_test", {
-      left_id: leftId, right_id: rightId, prompt_title: promptTitle, prompt_text: promptText,
-      blind_mode: document.getElementById("blindMaskCheck").checked,
+      left_id: leftId, right_id: rightId, prompt_title: sel.options[sel.selectedIndex]?.textContent || "Custom",
+      prompt_text: document.getElementById("blindPromptInput").value.trim(), blind_mode: document.getElementById("blindMaskCheck").checked,
     });
     if (!res.ok) { showToast(res.error, true); return; }
     document.getElementById("runBlindBtn").disabled = true;
@@ -1700,24 +1663,20 @@ function bindEvents() {
     document.getElementById("blindBOutput").innerHTML = `<p class="muted">Running B...</p>`;
     STATE.blindPollTimer = setInterval(pollBlind, 500);
   });
-
   document.getElementById("stopBlindBtn").addEventListener("click", async () => { await callApi("stop_blind_test"); });
   document.getElementById("revealBlindBtn").addEventListener("click", () => { STATE.revealedBlind = true; renderBlindResult(); });
-
   document.querySelectorAll(".vote-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!STATE.activeBlind || STATE.activeBlind.winner) return;
       const side = btn.dataset.side;
       const winnerName = side === "tie" ? t("blind_tie") : (side === "left" ? STATE.activeBlind.left_name : STATE.activeBlind.right_name);
-      STATE.activeBlind.winner = winnerName;
-      STATE.revealedBlind = true;
-      renderBlindResult();
+      STATE.activeBlind.winner = winnerName; STATE.revealedBlind = true; renderBlindResult();
       const res = await callApi("vote_blind_winner", STATE.activeBlind.id, winnerName);
       if (res.ok) { STATE.blindHistory = res.blind_history || []; renderBlindHistory(); }
     });
   });
 
-  // View 04: History Filter, Sort, Master-Detail & Multi-Format Export
+  // View 04
   async function runHistoryFilter() {
     const q = document.getElementById("historyFilterInput").value.trim();
     STATE.historyFilter = q;
@@ -1728,7 +1687,6 @@ function bindEvents() {
   document.getElementById("refreshHistoryBtn").addEventListener("click", runHistoryFilter);
   document.getElementById("historyFilterInput").addEventListener("keydown", (e) => { if (e.key === "Enter") runHistoryFilter(); });
   document.getElementById("clearHistoryFilterBtn").addEventListener("click", () => { document.getElementById("historyFilterInput").value = ""; runHistoryFilter(); });
-
   document.querySelectorAll("#view-history th .sort-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.dataset.sort;
@@ -1737,63 +1695,35 @@ function bindEvents() {
       renderHistory();
     });
   });
-
-  document.getElementById("historyCheckAll").addEventListener("change", (e) => {
-    document.querySelectorAll(".hist-chk").forEach((c) => { c.checked = e.target.checked; });
-    updateHistoryExportButton();
-  });
+  document.getElementById("historyCheckAll").addEventListener("change", (e) => { document.querySelectorAll(".hist-chk").forEach((c) => { c.checked = e.target.checked; }); updateHistoryExportButton(); });
   document.getElementById("historyTableBody").addEventListener("change", (e) => { if (e.target.classList.contains("hist-chk")) updateHistoryExportButton(); });
-
   document.getElementById("historyTableBody").addEventListener("click", (e) => {
     if (e.target.closest("input[type='checkbox']")) return;
     const btn = e.target.closest("button[data-action]");
     if (btn) {
       if (btn.dataset.action === "clear-filter") { document.getElementById("historyFilterInput").value = ""; runHistoryFilter(); return; }
       const id = Number(btn.dataset.id);
-      if (btn.dataset.action === "delete") {
-        armDeleteButton(btn, async () => {
-          const res = await callApi("delete_run", id);
-          if (res.ok) { STATE.runs = await callApi("list_runs", STATE.historyFilter); renderHistory(); }
-        });
-      }
+      if (btn.dataset.action === "delete") armDeleteButton(btn, async () => { const res = await callApi("delete_run", id); if (res.ok) { STATE.runs = await callApi("list_runs", STATE.historyFilter); renderHistory(); } });
       return;
     }
     const tr = e.target.closest("tr[data-run-id]");
     if (tr) showRunDetail(Number(tr.dataset.runId));
   });
-
   document.getElementById("exportSelectedHistoryBtn").addEventListener("click", async () => {
     const ids = [...document.querySelectorAll(".hist-chk:checked")].map((c) => Number(c.value));
     if (!ids.length) return;
-    const fmt = document.getElementById("historyExportFmt").value;
-    const res = await callApi("export_runs", ids, fmt, STATE.lang);
-    await handleExportResult(res);
+    await handleExportResult(await callApi("export_runs", ids, document.getElementById("historyExportFmt").value, STATE.lang));
   });
 
-  // View 05: Theme Gallery, Custom Theme Engine, Workload & FX
+  // View 05
   document.getElementById("themeGalleryGrid").addEventListener("click", async (e) => {
-    const card = e.target.closest("button[data-theme-id]");
-    if (!card) return;
-    STATE.themePreset = card.dataset.themeId;
-    delete STATE.customTheme.accent;
-    await persistThemeState();
-    showToast(t("toast_theme_saved"));
+    const card = e.target.closest("button[data-theme-id]"); if (!card) return;
+    STATE.themePreset = card.dataset.themeId; delete STATE.customTheme.accent;
+    await persistThemeState(); showToast(t("toast_theme_saved"));
   });
-
-  document.getElementById("setAccentColor").addEventListener("input", (e) => {
-    STATE.customTheme.accent = e.target.value;
-    applyCurrentTheme();
-  });
+  document.getElementById("setAccentColor").addEventListener("input", (e) => { STATE.customTheme.accent = e.target.value; applyCurrentTheme(); });
   document.getElementById("setAccentColor").addEventListener("change", () => persistThemeState());
-
-  document.getElementById("resetAccentBtn").addEventListener("click", async () => {
-    delete STATE.customTheme.accent;
-    delete STATE.customTheme.bg_light;
-    delete STATE.customTheme.bg_dark;
-    await persistThemeState();
-    showToast(t("toast_theme_saved"));
-  });
-
+  document.getElementById("resetAccentBtn").addEventListener("click", async () => { delete STATE.customTheme.accent; delete STATE.customTheme.bg_light; delete STATE.customTheme.bg_dark; await persistThemeState(); showToast(t("toast_theme_saved")); });
   ["setRadiusSelect", "setDensitySelect", "setFontSizeSelect", "setMonoFontSelect"].forEach((id) => {
     document.getElementById(id).addEventListener("change", async () => {
       STATE.customTheme.radius = document.getElementById("setRadiusSelect").value;
@@ -1803,117 +1733,57 @@ function bindEvents() {
       await persistThemeState();
     });
   });
-
   ["setBgLightHex", "setBgDarkHex"].forEach((id) => {
     document.getElementById(id).addEventListener("change", async () => {
-      const l = document.getElementById("setBgLightHex").value.trim();
-      const d = document.getElementById("setBgDarkHex").value.trim();
+      const l = document.getElementById("setBgLightHex").value.trim(), d = document.getElementById("setBgDarkHex").value.trim();
       if (l) STATE.customTheme.bg_light = l; else delete STATE.customTheme.bg_light;
       if (d) STATE.customTheme.bg_dark = d; else delete STATE.customTheme.bg_dark;
       await persistThemeState();
     });
   });
-
   document.getElementById("exportThemeBtn").addEventListener("click", () => {
-    const payload = {
-      schema: "relaybench.theme.v1",
-      theme_preset: STATE.themePreset,
-      theme_mode: STATE.themeMode,
-      custom_theme: STATE.customTheme,
-    };
+    const payload = { schema: "relaybench.theme.v1", theme_preset: STATE.themePreset, theme_mode: STATE.themeMode, custom_theme: STATE.customTheme };
     triggerBrowserDownload(`relaybench_theme_${STATE.themePreset}.json`, JSON.stringify(payload, null, 2), "application/json");
     showToast(t("toast_exported", { name: `relaybench_theme_${STATE.themePreset}.json` }));
   });
-
   document.getElementById("importThemeBtn").addEventListener("click", () => document.getElementById("importThemeFileInput").click());
   document.getElementById("importThemeFileInput").addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const file = e.target.files?.[0]; if (!file) return;
     try {
-      const obj = JSON.parse(await file.text());
-      e.target.value = "";
+      const obj = JSON.parse(await file.text()); e.target.value = "";
       if (obj.theme_preset && window.RB_THEMES[obj.theme_preset]) STATE.themePreset = obj.theme_preset;
       if (["auto", "light", "dark"].includes(obj.theme_mode)) STATE.themeMode = obj.theme_mode;
       if (obj.custom_theme && typeof obj.custom_theme === "object") STATE.customTheme = obj.custom_theme;
-      await persistThemeState();
-      showToast(t("toast_theme_saved"));
-    } catch (err) {
-      showToast(`Invalid Theme JSON: ${err}`, true);
-    }
+      await persistThemeState(); showToast(t("toast_theme_saved"));
+    } catch (err) { showToast(`Invalid Theme JSON: ${err}`, true); }
   });
-
   document.getElementById("setWorkloadSelect").addEventListener("change", (e) => {
-    const wl = e.target.value;
-    STATE.workloadPreset = wl;
-    const preset = window.RB_WORKLOAD_PRESETS[wl];
-    if (preset) {
-      STATE.scoringWeights = Object.assign({}, preset.weights);
-      STATE.trafficMix = Object.assign({}, preset.traffic_mix);
-      syncPersonalizationInputs();
-    }
+    STATE.workloadPreset = e.target.value;
+    const preset = window.RB_WORKLOAD_PRESETS[STATE.workloadPreset];
+    if (preset) { STATE.scoringWeights = Object.assign({}, preset.weights); STATE.trafficMix = Object.assign({}, preset.traffic_mix); syncPersonalizationInputs(); }
   });
-
-  document.querySelectorAll(".weight-inp, .mix-inp").forEach((el) => {
-    el.addEventListener("input", () => {
-      STATE.workloadPreset = "custom";
-      document.getElementById("setWorkloadSelect").value = "custom";
-      updateWeightSumReadout();
-    });
-  });
-
+  document.querySelectorAll(".weight-inp, .mix-inp").forEach((el) => el.addEventListener("input", () => { STATE.workloadPreset = "custom"; document.getElementById("setWorkloadSelect").value = "custom"; updateWeightSumReadout(); }));
   document.getElementById("savePersonalBtn").addEventListener("click", async () => {
     STATE.displayCurrency = document.getElementById("setDisplayCurrency").value;
-    STATE.fxRates = {
-      USD: 1.0,
-      RMB: Math.max(0.01, Number(document.getElementById("fxRmb").value || 7.2)),
-      EUR: Math.max(0.01, Number(document.getElementById("fxEur").value || 0.92)),
-      JPY: Math.max(0.1, Number(document.getElementById("fxJpy").value || 155)),
-    };
-    STATE.scoringWeights = {
-      speed: Math.max(0, Number(document.getElementById("wSpeed").value || 0)),
-      cache: Math.max(0, Number(document.getElementById("wCache").value || 0)),
-      tool: Math.max(0, Number(document.getElementById("wTool").value || 0)),
-      concurrency: Math.max(0, Number(document.getElementById("wConc").value || 0)),
-      audit: Math.max(0, Number(document.getElementById("wAudit").value || 0)),
-      needle: Math.max(0, Number(document.getElementById("wNeedle").value || 0)),
-    };
-    STATE.trafficMix = {
-      fresh_in: Math.max(0, Number(document.getElementById("mixIn").value || 0)),
-      output: Math.max(0, Number(document.getElementById("mixOut").value || 0)),
-      cache_write: Math.max(0, Number(document.getElementById("mixCW").value || 0)),
-      cache_reusable: Math.max(0, Number(document.getElementById("mixCR").value || 0)),
-    };
-    const timeoutSec = Math.max(15, Math.min(600, Number(document.getElementById("setGlobalTimeout").value || 90)));
+    STATE.fxRates = { USD: 1.0, RMB: Math.max(0.01, Number(document.getElementById("fxRmb").value || 7.2)), EUR: Math.max(0.01, Number(document.getElementById("fxEur").value || 0.92)), JPY: Math.max(0.1, Number(document.getElementById("fxJpy").value || 155)) };
+    STATE.scoringWeights = { speed: Math.max(0, Number(document.getElementById("wSpeed").value || 0)), cache: Math.max(0, Number(document.getElementById("wCache").value || 0)), tool: Math.max(0, Number(document.getElementById("wTool").value || 0)), concurrency: Math.max(0, Number(document.getElementById("wConc").value || 0)), audit: Math.max(0, Number(document.getElementById("wAudit").value || 0)), needle: Math.max(0, Number(document.getElementById("wNeedle").value || 0)) };
+    STATE.trafficMix = { fresh_in: Math.max(0, Number(document.getElementById("mixIn").value || 0)), output: Math.max(0, Number(document.getElementById("mixOut").value || 0)), cache_write: Math.max(0, Number(document.getElementById("mixCW").value || 0)), cache_reusable: Math.max(0, Number(document.getElementById("mixCR").value || 0)) };
     const res = await callApi("save_settings", {
-      display_currency: STATE.displayCurrency,
-      fx_rates_json: JSON.stringify(STATE.fxRates),
-      workload_preset: STATE.workloadPreset,
-      scoring_weights_json: JSON.stringify(STATE.scoringWeights),
-      traffic_mix_json: JSON.stringify(STATE.trafficMix),
-      timeout_sec: String(timeoutSec),
+      display_currency: STATE.displayCurrency, fx_rates_json: JSON.stringify(STATE.fxRates),
+      workload_preset: STATE.workloadPreset, scoring_weights_json: JSON.stringify(STATE.scoringWeights),
+      traffic_mix_json: JSON.stringify(STATE.trafficMix), timeout_sec: String(Math.max(15, Math.min(600, Number(document.getElementById("setGlobalTimeout").value || 90)))),
     });
-    if (res.ok) {
-      STATE.settings = res.settings;
-      renderMethodHelpBox();
-      updateBenchCostPreview();
-      renderBenchResults(STATE.benchResults);
-      renderHistory();
-      updateHeaderContext();
-      showToast(t("toast_personal_saved"));
-    }
+    if (res.ok) { STATE.settings = res.settings; renderMethodHelpBox(); updateBenchCostPreview(); renderBenchResults(STATE.benchResults); renderHistory(); updateHeaderContext(); showToast(t("toast_personal_saved")); }
   });
-
   document.getElementById("resetPersonalBtn").addEventListener("click", () => {
-    STATE.workloadPreset = "coding_agent";
-    STATE.displayCurrency = "RMB";
+    STATE.workloadPreset = "coding_agent"; STATE.displayCurrency = "RMB";
     STATE.fxRates = { USD: 1.0, RMB: 7.2, EUR: 0.92, JPY: 155.0 };
     STATE.scoringWeights = Object.assign({}, window.RB_WORKLOAD_PRESETS.coding_agent.weights);
     STATE.trafficMix = Object.assign({}, window.RB_WORKLOAD_PRESETS.coding_agent.traffic_mix);
     document.getElementById("setWorkloadSelect").value = "coding_agent";
     document.getElementById("setDisplayCurrency").value = "RMB";
     document.getElementById("setGlobalTimeout").value = 90;
-    syncPersonalizationInputs();
-    document.getElementById("savePersonalBtn").click();
+    syncPersonalizationInputs(); document.getElementById("savePersonalBtn").click();
   });
 }
 
@@ -1921,10 +1791,7 @@ let _eventsBound = false;
 let _booted = false;
 async function initApp() {
   if (_booted) return;
-  if (!_eventsBound) {
-    _eventsBound = true;
-    bindEvents();
-  }
+  if (!_eventsBound) { _eventsBound = true; bindEvents(); }
   const data = await callApi("get_bootstrap");
   _booted = true;
   STATE.runtimeMode = data.runtime_mode || (window.pywebview ? "desktop" : "web");
@@ -1936,14 +1803,11 @@ async function initApp() {
   STATE.blindHistory = data.blind_history || [];
 
   renderSettingsState();
-  const initLang = detectInitialLang(STATE.settings.language);
-  applyLanguageUI(initLang);
+  applyLanguageUI(detectInitialLang(STATE.settings.language));
   applyPreset("quick");
 }
 
-window.addEventListener("pywebviewready", () => {
-  initApp().catch((err) => showToast(`Bootstrap failed: ${err}`, true));
-});
+window.addEventListener("pywebviewready", () => { initApp().catch((err) => showToast(`Bootstrap failed: ${err}`, true)); });
 window.addEventListener("DOMContentLoaded", () => {
   const isHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
   if (isHttp || (window.pywebview && window.pywebview.api)) {

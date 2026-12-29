@@ -148,6 +148,36 @@ class BridgeAPI:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def quick_ping_profile(self, profile_id: int) -> Dict[str, Any]:
+        """单站 1 秒快速连通性与 TTFB 探针（最小 token 消耗）"""
+        p = self.storage.get_profile_with_secret(int(profile_id))
+        if not p:
+            return {"ok": False, "error": "Station not found"}
+        if not p.get("allow_empty_key") and (not p["api_key"] or "PLACEHOLDER" in p["api_key"].upper()):
+            return {"ok": False, "error": "API Key not set"}
+        st = self.storage.get_settings()
+        from core.protocols import call_stream, make_httpx_client
+        timeout_sec = min(20.0, float(p.get("timeout_override") or 0.0) or 15.0)
+        with make_httpx_client(st.get("proxy_mode", "system"), st.get("custom_proxy", ""), timeout_sec) as client:
+            res = call_stream(
+                client,
+                p["protocol"],
+                p["base_url"],
+                p["api_key"],
+                p["model"],
+                messages=[{"role": "user", "content": "Reply OK"}],
+                max_tokens=16,
+                extra_headers=p.get("custom_headers") or None,
+            )
+        if res.get("ok"):
+            return {
+                "ok": True,
+                "ttfb_ms": int(round(float(res.get("ttfb") or 0.0) * 1000)),
+                "tps": res.get("tps"),
+                "model": res.get("model") or p["model"],
+            }
+        return {"ok": False, "error": res.get("error", "Ping failed")}
+
     def fetch_profile_models(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         protocol = str(payload.get("protocol") or "openai_chat")
         base_url = str(payload.get("base_url") or "").strip()
@@ -473,6 +503,7 @@ WEB_RPC_METHODS = {
     "export_profiles_json",
     "import_profiles_json",
     "open_path",
+    "quick_ping_profile",
     "fetch_profile_models",
     "start_benchmark",
     "stop_benchmark",
