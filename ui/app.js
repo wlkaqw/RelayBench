@@ -1,8 +1,20 @@
 const STATE = {
+  runtimeMode: "desktop",
+  lang: "zh-CN",
   currentView: "profiles",
   settings: {},
+  themePreset: "claude-braun",
+  themeMode: "auto",
+  customTheme: {},
+  displayCurrency: "RMB",
+  fxRates: { USD: 1.0, RMB: 7.2, EUR: 0.92, JPY: 155.0 },
+  workloadPreset: "coding_agent",
+  scoringWeights: { speed: 20, cache: 25, tool: 15, concurrency: 15, audit: 15, needle: 10 },
+  trafficMix: { fresh_in: 2, output: 2, cache_write: 8, cache_reusable: 88 },
+
   profiles: [],
   profileFilter: "all",
+  profileTagFilter: "",
   runs: [],
   historyFilter: "",
   inspectingRunId: null,
@@ -10,7 +22,8 @@ const STATE = {
   benchInspectingId: null,
   benchInspectorTab: "diag",
   historyInspectorTab: "diag",
-  blindPrompts: [],
+  blindPromptsByLang: { "zh-CN": [], en: [] },
+  customPrompts: [],
   blindHistory: [],
   preset: "quick",
   editingProfileId: null,
@@ -28,13 +41,6 @@ const STATE = {
   historySort: { key: "created_at", asc: false },
 };
 
-const VIEW_TITLES = {
-  profiles: "站点与模型库",
-  bench: "全面体检台",
-  blind: "左右分屏盲测",
-  history: "历史与报表",
-};
-
 const PROTO_LABELS = {
   openai_chat: "OpenAI Chat",
   openai_responses: "OpenAI Resp",
@@ -42,21 +48,42 @@ const PROTO_LABELS = {
   gemini: "Gemini",
 };
 
-const PROXY_LABELS = {
-  system: "系统代理",
-  direct: "直连",
-  custom: "自定义代理",
-};
+const CURRENCY_SYM = { RMB: "¥", USD: "$", EUR: "€", JPY: "¥" };
 
-function api() {
-  return window.pywebview && window.pywebview.api;
+// ---------------- Unified Desktop (pywebview) + Browser (--web) RPC Bridge ----------------
+
+async function callApi(method, ...args) {
+  if (window.pywebview && window.pywebview.api && typeof window.pywebview.api[method] === "function") {
+    return await window.pywebview.api[method](...args);
+  }
+  const resp = await fetch(`/api/${encodeURIComponent(method)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ args }),
+  });
+  const payload = await resp.json();
+  if (!payload.ok) throw new Error(payload.error || `API error: ${method}`);
+  return payload.data;
 }
 
+function triggerBrowserDownload(filename, content, mime = "text/plain;charset=utf-8") {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 200);
+}
+
+// ---------------- Helpers ----------------
+
 function esc(s) {
-  return String(s ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+  return String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 function fmtTime(ts) {
@@ -71,10 +98,29 @@ function fmtNum(v, digits = 2) {
   return Number(v).toFixed(digits);
 }
 
-function costToRmb(costObj) {
-  if (!costObj || !costObj.has_price) return 999999;
-  const mult = costObj.currency === "USD" ? 7.2 : 1.0;
-  return Number(costObj.effective_100m || 0) * mult;
+function convertCurrency(amount, fromCur, toCur) {
+  const f = String(fromCur || "RMB").toUpperCase();
+  const dest = String(toCur || STATE.displayCurrency || "RMB").toUpperCase();
+  if (f === dest) return Number(amount || 0);
+  const rFrom = Number(STATE.fxRates[f] || (f === "USD" ? 1.0 : 7.2));
+  const rTo = Number(STATE.fxRates[dest] || (dest === "USD" ? 1.0 : 7.2));
+  return (Number(amount || 0) / rFrom) * rTo;
+}
+
+function fmtDisplayCost(amount, sourceCur, digits = 2) {
+  const cur = STATE.displayCurrency || "RMB";
+  const sym = CURRENCY_SYM[cur] || "¥";
+  const val = convertCurrency(amount, sourceCur, cur);
+  return `${sym}${fmtNum(val, cur === "JPY" ? 0 : digits)}`;
+}
+
+function costInDisplayCurrency(costObj) {
+  if (!costObj || !costObj.has_price) return 999999999;
+  return convertCurrency(costObj.effective_100m || 0, costObj.currency || "RMB", STATE.displayCurrency);
+}
+
+function proxyLabel(mode) {
+  return t(`proxy_${mode || "system"}`);
 }
 
 function showToast(msg, isError = false, openPath = "") {
@@ -86,7 +132,7 @@ function showToast(msg, isError = false, openPath = "") {
   bar.setAttribute("role", isError ? "alert" : "status");
   bar.setAttribute("aria-live", isError ? "assertive" : "polite");
   STATE.lastExportPath = openPath || "";
-  openBtn.classList.toggle("hidden", !openPath);
+  openBtn.classList.toggle("hidden", !openPath || STATE.runtimeMode !== "desktop");
   bar.classList.remove("hidden");
   clearTimeout(bar._t);
   if (!isError && !openPath) {
@@ -128,25 +174,70 @@ function renderSafeMarkdown(raw) {
       html += `<pre><code>${esc(segments[i + 2] || "")}</code></pre>`;
     }
   }
-  return html || `<p class="muted">（空输出）</p>`;
+  return html || `<p class="muted">—</p>`;
+}
+
+// ---------------- Theme & Language Orchestration ----------------
+
+function applyCurrentTheme() {
+  applyThemeSystem(STATE.themePreset, STATE.themeMode, STATE.customTheme);
+  document.getElementById("themePresetQuickSelect").value = STATE.themePreset;
+  document.getElementById("themeModeSelect").value = STATE.themeMode;
+  renderThemeGallery();
+  syncCustomThemeInputs();
+}
+
+async function persistThemeState() {
+  applyCurrentTheme();
+  const res = await callApi("save_settings", {
+    theme_preset: STATE.themePreset,
+    theme_mode: STATE.themeMode,
+    custom_theme_json: JSON.stringify(STATE.customTheme),
+  });
+  if (res.ok) STATE.settings = res.settings;
+  updateHeaderContext();
+}
+
+function applyLanguageUI(lang) {
+  STATE.lang = lang;
+  applyDomTranslations(lang);
+  document.getElementById("langToggleBtn").textContent = lang === "zh-CN" ? "EN" : "中文";
+  renderProviderPresetOptions();
+  renderMethodHelpBox();
+  renderProfiles();
+  renderBenchResults(STATE.benchResults);
+  renderBlindPrompts();
+  renderBlindHistory();
+  if (STATE.activeBlind) renderBlindResult();
+  renderHistory();
+  renderThemeGallery();
+  updateHeaderContext();
+}
+
+async function switchLanguage(lang) {
+  applyLanguageUI(lang);
+  const res = await callApi("save_settings", { language: lang });
+  if (res.ok) STATE.settings = res.settings;
 }
 
 // ---------------- Shared Oscilloscope Diagnostics Renderer ----------------
 
-function renderRunInspectorHTML(r) {
+function renderRunInspectorHTML(r, scope = "bench") {
   if (!r) {
+    const title = scope === "history" ? t("insp_pick_title") : t("insp_wait_title");
+    const desc = scope === "history" ? t("insp_pick_desc") : t("insp_wait_desc");
+    const kicker = scope === "history" ? "AUDIT INSPECTOR" : "OSCILLOSCOPE INSPECTOR";
     return `
       <div class="inspector-empty">
-        <div class="mono inspector-kicker">OSCILLOSCOPE INSPECTOR</div>
-        <div class="inspector-empty-title">点选左侧任一实测样本</div>
-        <p>此处将展示多轮粘滞缓存阶梯图、标价与实付账单溢价拆解，以及防偷换协议逐项核验。</p>
+        <div class="mono inspector-kicker">${kicker}</div>
+        <div class="inspector-empty-title">${esc(title)}</div>
+        <p>${esc(desc)}</p>
       </div>`;
   }
 
   const s = r.summary || {};
   const d = r.details || {};
   const c = s.cost_estimate || {};
-  const sym = c.currency === "USD" ? "$" : "¥";
   const score = Number(s.overall_score || 0);
   const scoreColor = score >= 85 ? "var(--pass)" : (score < 60 ? "var(--fail)" : "var(--accent)");
   const rounds = Array.isArray(s.cache_rounds) ? s.cache_rounds : [];
@@ -155,14 +246,13 @@ function renderRunInspectorHTML(r) {
     ? Math.round((c.effective_100m - c.ideal_100m) / c.ideal_100m * 100)
     : 0;
 
-  // 单一陶土朱橙实底反白告警峰值：仅在掉缓存或协议异常时触发
   let alertHtml = "";
   if (s.cache_status === "FLAKY" || s.cache_status === "NO_CACHE") {
     const dropIdx = rounds.findIndex((pct, idx) => idx > 0 && pct < 35);
     const dropDesc = dropIdx > 0
-      ? `第 ${dropIdx + 1} 轮前缀缓存骤降至 ${Math.round(rounds[dropIdx])}%，疑似上游号池轮换切号`
-      : `多轮前缀缓存均值仅 ${s.cache_avg_hit ?? 0}%，无法稳定复用上下文`;
-    const premMsg = premPct > 5 ? ` · 每亿 Token 实付溢价 +${premPct}%` : "";
+      ? t("drop_turn_msg", { turn: dropIdx + 1, pct: Math.round(rounds[dropIdx]) })
+      : t("drop_low_msg", { pct: s.cache_avg_hit ?? 0 });
+    const premMsg = premPct > 5 ? t("drop_prem_suffix", { pct: premPct }) : "";
     alertHtml = `
       <div class="diag-alert-strip">
         <strong>CACHE ANOMALY · ${esc(s.cache_status)}</strong>
@@ -172,32 +262,30 @@ function renderRunInspectorHTML(r) {
     alertHtml = `
       <div class="diag-alert-strip">
         <strong>PROTOCOL / SPOOF WARNING</strong>
-        ${esc((d.spoof?.warnings || []).join("；") || "返回协议或模型标识存在异常")}
+        ${esc((d.spoof?.warnings || []).join("; ") || t("spoof_warn_default"))}
       </div>`;
   }
 
-  // 瑞士刻度示波缓存阶梯柱
   let oscHtml = "";
   if (rounds.length) {
     const cols = rounds.map((pct, i) => {
       const p = Math.max(0, Math.min(100, Math.round(pct)));
       const barH = Math.max(6, Math.round((p / 100) * 60));
       const cls = i === 0 ? "" : (p >= 80 ? "hi" : (p >= 35 ? "mid" : "lo"));
-      const txtCls = i > 0 && p < 35 ? "style=\"color:var(--accent)\"" : "";
+      const txtCls = i > 0 && p < 35 ? 'style="color:var(--accent)"' : "";
       return `
         <div class="osc-col">
           <span class="osc-pct mono" ${txtCls}>${p}%</span>
           <span class="osc-bar ${cls}" style="height:${barH}px"></span>
         </div>`;
     }).join("");
-    const labels = rounds.map((pct, i) => {
-      if (i === 0) return `<span>T1 WRITE</span>`;
-      return `<span>T${i + 1} ${pct >= 80 ? "HIT" : (pct < 35 ? "DROP" : "PART")}</span>`;
-    }).join("");
+    const labels = rounds.map((pct, i) => (
+      i === 0 ? `<span>T1 WRITE</span>` : `<span>T${i + 1} ${pct >= 80 ? "HIT" : (pct < 35 ? "DROP" : "PART")}</span>`
+    )).join("");
     oscHtml = `
       <div class="osc-section">
         <div class="osc-head mono">
-          <span class="muted">STICKY CACHE CURVE · 均值 ${s.cache_avg_hit != null ? fmtNum(s.cache_avg_hit, 1) + "%" : "-"}</span>
+          <span class="muted">STICKY CACHE · ${s.cache_avg_hit != null ? fmtNum(s.cache_avg_hit, 1) + "%" : "-"}</span>
           ${statusTag(s.cache_status)}
         </div>
         <div class="osc-bars">${cols}</div>
@@ -205,56 +293,55 @@ function renderRunInspectorHTML(r) {
       </div>`;
   }
 
-  // 标价理论 vs 实测账单
   const billHtml = c.has_price
     ? `
       <div class="bill-strip">
         <div>
-          <div class="mono sub-inline">REAL BILL / 100M TOKENS</div>
-          <div class="bill-main mono">${sym}${fmtNum(c.effective_100m, 2)}</div>
+          <div class="mono sub-inline">REAL BILL / 100M (${esc(STATE.displayCurrency)})</div>
+          <div class="bill-main mono">${fmtDisplayCost(c.effective_100m, c.currency)}</div>
         </div>
         <div class="mono" style="text-align:right;font-size:var(--fs-xs);">
-          <div class="muted">理论标价 ${sym}${fmtNum(c.ideal_100m, 2)}</div>
-          <div class="${premPct > 15 ? "bill-prem" : "muted"}">${premPct > 0 ? `+${premPct}% 掉缓存溢价` : "零缓存损耗"}</div>
+          <div class="muted">${esc(t("cost_ideal_prefix"))} ${fmtDisplayCost(c.ideal_100m, c.currency)}</div>
+          <div class="${premPct > 15 ? "bill-prem" : "muted"}">${premPct > 0 ? esc(t("cost_prem_label", { pct: premPct })) : esc(t("cost_zero_loss"))}</div>
         </div>
       </div>`
     : `
       <div class="bill-strip">
-        <span class="mono sub-inline">REAL BILL / 100M TOKENS</span>
-        <span class="muted" style="font-size:var(--fs-xs);">未配置单价，可在 01 站点库补充</span>
+        <span class="mono sub-inline">REAL BILL / 100M</span>
+        <span class="muted" style="font-size:var(--fs-xs);">${esc(t("cost_unpriced_hint"))}</span>
       </div>`;
 
   const spoofNote = (d.spoof?.warnings || []).length
-    ? d.spoof.warnings.join("；")
-    : (d.audit?.spoof_note || "协议与返回 ID 校验一致");
+    ? d.spoof.warnings.join("; ")
+    : (d.audit?.spoof_note || t("spoof_ok_default"));
   const needleDesc = Array.isArray(d.needle) && d.needle.length
     ? d.needle.map((n) => `${n.tier_k}K ${n.matched ? "PASS" : "FAIL"} (${n.elapsed}s)`).join(" / ")
-    : (s.needle_status || "未运行");
+    : (s.needle_status || "-");
   const returnedModel = s.returned_model || d.speed?.model_returned || r.model || "-";
   const respId = s.response_id || d.speed?.response_id || "-";
 
   return `
     <div class="diag-top">
       <div>
-        <div class="mono inspector-kicker">${esc(PROTO_LABELS[r.protocol] || r.protocol)} · ${esc(PROXY_LABELS[r.proxy_mode] || r.proxy_mode || "-")}</div>
+        <div class="mono inspector-kicker">${esc(PROTO_LABELS[r.protocol] || r.protocol)} · ${esc(proxyLabel(r.proxy_mode))}</div>
         <div class="diag-station">${esc(r.profile_name)}</div>
         <div class="sub-meta">${esc(r.model)}</div>
       </div>
       <div class="diag-score-box">
         <div class="diag-score-num mono" style="color:${scoreColor}">${score}</div>
-        <div class="sub-meta">/ 100 分</div>
+        <div class="sub-meta">/ 100</div>
       </div>
     </div>
     ${alertHtml}
     ${oscHtml}
     ${billHtml}
     <ul class="kv-list">
-      <li><span class="kv-key">首字 / 流式吞吐</span><span class="kv-val mono">${fmtNum(s.ttfb, 2)}s · ${fmtNum(s.tps, 1)} t/s</span></li>
-      <li><span class="kv-key">Tool / 并发稳定性</span><span class="kv-val mono">${esc(s.tool_status || "-")} · ${esc(s.concurrency_status || "-")}</span></li>
-      <li><span class="kv-key">协议与防伪校验</span><span class="kv-val">${esc(spoofNote)}</span></li>
-      <li><span class="kv-key">推理链 / 逻辑陷阱</span><span class="kv-val mono">${esc(s.reasoning_status || d.audit?.reasoning_status || "-")} · ${esc(s.logic_status || "-")}</span></li>
-      <li><span class="kv-key">长文捞针 / Agentic</span><span class="kv-val mono">${esc(needleDesc)} · ${esc(s.agentic_status || "-")}</span></li>
-      <li><span class="kv-key">实返模型 / Resp ID</span><span class="kv-val mono">${esc(returnedModel)} · ${esc(String(respId).slice(0, 22))}</span></li>
+      <li><span class="kv-key">${esc(t("kv_speed"))}</span><span class="kv-val mono">${fmtNum(s.ttfb, 2)}s · ${fmtNum(s.tps, 1)} t/s</span></li>
+      <li><span class="kv-key">${esc(t("kv_tool_conc"))}</span><span class="kv-val mono">${esc(s.tool_status || "-")} · ${esc(s.concurrency_status || "-")}</span></li>
+      <li><span class="kv-key">${esc(t("kv_spoof"))}</span><span class="kv-val">${esc(spoofNote)}</span></li>
+      <li><span class="kv-key">${esc(t("kv_reason_logic"))}</span><span class="kv-val mono">${esc(s.reasoning_status || d.audit?.reasoning_status || "-")} · ${esc(s.logic_status || "-")}</span></li>
+      <li><span class="kv-key">${esc(t("kv_needle_agent"))}</span><span class="kv-val mono">${esc(needleDesc)} · ${esc(s.agentic_status || "-")}</span></li>
+      <li><span class="kv-key">${esc(t("kv_ret_model"))}</span><span class="kv-val mono">${esc(returnedModel)} · ${esc(String(respId).slice(0, 22))}</span></li>
     </ul>
     ${d.note ? `<div class="diag-note">${esc(d.note)}</div>` : ""}
   `;
@@ -278,26 +365,33 @@ function setInspectorTab(scope, tab) {
   });
 }
 
-// ---------------- Navigation & Dynamic Header ----------------
+// ---------------- Navigation & Context Header ----------------
 
 function updateHeaderContext() {
   const v = STATE.currentView;
-  document.getElementById("pageHeadline").textContent = VIEW_TITLES[v] || "";
+  document.getElementById("pageHeadline").textContent = t(`view_${v}`);
   const pill = document.getElementById("pageContextPill");
   const readyCnt = STATE.profiles.filter((p) => !p.is_placeholder).length;
   const todoCnt = STATE.profiles.length - readyCnt;
 
   if (v === "profiles") {
-    pill.textContent = `${STATE.profiles.length} 配置 · ${readyCnt} 就绪 / ${todoCnt} 待填 Key`;
+    pill.textContent = t("ctx_profiles", { total: STATE.profiles.length, ready: readyCnt, todo: todoCnt });
   } else if (v === "bench") {
     const checked = document.querySelectorAll(".bench-prof-chk:checked").length;
-    pill.textContent = `已选 ${checked} 站 · ${PROXY_LABELS[STATE.settings.proxy_mode || "system"]}`;
+    pill.textContent = t("ctx_bench", { checked, proxy: proxyLabel(STATE.settings.proxy_mode) });
   } else if (v === "blind") {
-    pill.textContent = `累计盲测 ${STATE.blindHistory.length} 场`;
+    pill.textContent = t("ctx_blind", { n: STATE.blindHistory.length });
   } else if (v === "history") {
     pill.textContent = STATE.historyFilter
-      ? `筛选「${STATE.historyFilter}」命中 ${STATE.runs.length} 条`
-      : `本地存档 ${STATE.runs.length} 条样本`;
+      ? t("ctx_history_filter", { q: STATE.historyFilter, n: STATE.runs.length })
+      : t("ctx_history", { n: STATE.runs.length });
+  } else if (v === "settings") {
+    const thObj = window.RB_THEMES[STATE.themePreset] || window.RB_THEMES["claude-braun"];
+    pill.textContent = t("ctx_settings", {
+      theme: thObj.name[STATE.lang] || thObj.id,
+      cur: STATE.displayCurrency,
+      wl: STATE.workloadPreset,
+    });
   }
 }
 
@@ -315,13 +409,7 @@ function switchView(view) {
   updateHeaderContext();
 }
 
-function applyTheme(mode) {
-  const safe = ["auto", "light", "dark"].includes(mode) ? mode : "auto";
-  document.documentElement.setAttribute("data-theme", safe);
-  document.getElementById("themeModeSelect").value = safe;
-}
-
-function renderSettings() {
+function renderSettingsState() {
   const s = STATE.settings || {};
   const mode = s.proxy_mode || "system";
   document.getElementById("proxyModeSelect").value = mode;
@@ -331,18 +419,62 @@ function renderSettings() {
   document.getElementById("saveProxyBtn").classList.toggle("hidden", mode !== "custom");
 
   const fullPath = s.db_path || "data/relaybench.db";
-  const shortPath = fullPath.split(/[\\/]/).slice(-2).join("\\");
   const railBadge = document.getElementById("dbPathLabel");
-  if (railBadge) railBadge.title = `Windows DPAPI 本机密钥加密 · ${fullPath}`;
-  const dpapiNote = document.getElementById("dpapiStatusNote");
-  if (dpapiNote) {
-    dpapiNote.textContent = `DPAPI 加密 · ${shortPath}`;
-    dpapiNote.title = fullPath;
-  }
-  applyTheme(s.theme_mode || "auto");
+  if (railBadge) railBadge.title = `SQLite · ${fullPath}`;
+  document.getElementById("railRuntimeTag").textContent = STATE.runtimeMode === "web" ? "WEB" : "KEY";
+  document.getElementById("setRuntimeInfo").textContent = `${STATE.runtimeMode.toUpperCase()} · ${s.platform || "unknown"}`;
+  document.getElementById("setDbPathInfo").textContent = fullPath;
+
+  STATE.themePreset = s.theme_preset && window.RB_THEMES[s.theme_preset] ? s.theme_preset : "claude-braun";
+  STATE.themeMode = s.theme_mode || "auto";
+  try { STATE.customTheme = JSON.parse(s.custom_theme_json || "{}"); } catch { STATE.customTheme = {}; }
+
+  STATE.displayCurrency = s.display_currency || "RMB";
+  try { STATE.fxRates = Object.assign({ USD: 1.0, RMB: 7.2, EUR: 0.92, JPY: 155.0 }, JSON.parse(s.fx_rates_json || "{}")); } catch {}
+  STATE.workloadPreset = s.workload_preset || "coding_agent";
+  try { STATE.scoringWeights = Object.assign({ speed: 20, cache: 25, tool: 15, concurrency: 15, audit: 15, needle: 10 }, JSON.parse(s.scoring_weights_json || "{}")); } catch {}
+  try { STATE.trafficMix = Object.assign({ fresh_in: 2, output: 2, cache_write: 8, cache_reusable: 88 }, JSON.parse(s.traffic_mix_json || "{}")); } catch {}
+
+  document.getElementById("setWorkloadSelect").value = STATE.workloadPreset;
+  document.getElementById("setDisplayCurrency").value = STATE.displayCurrency;
+  document.getElementById("setGlobalTimeout").value = Number(s.timeout_sec || 90);
+  syncPersonalizationInputs();
+  applyCurrentTheme();
 }
 
-// ---------------- View 01: Profiles, Modal Focus Trap & Dirty Guard ----------------
+// ---------------- View 01: Profiles, Provider Presets, Tags & JSON Import/Export ----------------
+
+function renderProviderPresetOptions() {
+  const sel = document.getElementById("pfProviderPreset");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">${esc(t("opt_provider_choose"))}</option>` +
+    window.RB_PROVIDER_PRESETS.map((p) => `<option value="${p.id}">${esc(p.label)} · ${esc(PROTO_LABELS[p.protocol] || p.protocol)}</option>`).join("");
+}
+
+function applyProviderPreset(presetId) {
+  const p = window.RB_PROVIDER_PRESETS.find((x) => x.id === presetId);
+  if (!p) return;
+  document.getElementById("pfName").value = p.label.split(" (")[0];
+  document.getElementById("pfProtocol").value = p.protocol;
+  document.getElementById("pfBaseUrl").value = p.base_url;
+  document.getElementById("pfModel").value = p.model;
+  document.getElementById("pfCurrency").value = p.currency;
+  document.getElementById("pfAllowEmptyKey").checked = Boolean(p.allow_empty_key);
+  toggleAllowEmptyKeyUI();
+  document.getElementById("pfPriceIn").value = p.price_in || "";
+  document.getElementById("pfPriceOut").value = p.price_out || "";
+  document.getElementById("pfPriceCR").value = p.price_cache_read || "";
+  document.getElementById("pfPriceCW").value = p.price_cache_write || "";
+  document.getElementById("pfTags").value = p.tags || "";
+  document.getElementById("pfCustomHeaders").value = Object.keys(p.custom_headers || {}).length
+    ? JSON.stringify(p.custom_headers)
+    : "";
+}
+
+function toggleAllowEmptyKeyUI() {
+  const noKey = document.getElementById("pfAllowEmptyKey").checked;
+  document.getElementById("pfApiKeyField").classList.toggle("hidden", noKey);
+}
 
 function getFormSnapshot() {
   return JSON.stringify([
@@ -350,12 +482,16 @@ function getFormSnapshot() {
     document.getElementById("pfProtocol").value,
     document.getElementById("pfCurrency").value,
     document.getElementById("pfBaseUrl").value,
+    document.getElementById("pfAllowEmptyKey").checked,
     document.getElementById("pfApiKey").value,
     document.getElementById("pfModel").value,
+    document.getElementById("pfTags").value,
     document.getElementById("pfPriceIn").value,
     document.getElementById("pfPriceOut").value,
     document.getElementById("pfPriceCR").value,
     document.getElementById("pfPriceCW").value,
+    document.getElementById("pfTimeoutOverride").value,
+    document.getElementById("pfCustomHeaders").value,
     document.getElementById("pfNotes").value,
   ]);
 }
@@ -369,14 +505,14 @@ function openEditorDrawer(mode = "new") {
   document.querySelector(".shell").inert = true;
   document.getElementById("editorBackdrop").classList.remove("hidden");
   document.getElementById("editorDrawer").classList.remove("hidden");
-  const subBtn = document.getElementById("saveProfileSubmitBtn");
-  subBtn.textContent = mode === "edit" ? "更新站点 (Ctrl+Enter)" : "加密保存 (Ctrl+Enter)";
+  document.getElementById("saveProfileSubmitBtn").textContent = mode === "edit" ? t("btn_save_edit") : t("btn_save_new");
   const cancelBtn = document.getElementById("cancelEditBtn");
-  cancelBtn.textContent = "取消编辑";
+  cancelBtn.textContent = t("btn_cancel_edit");
   cancelBtn.dataset.armed = "0";
   cancelBtn.classList.remove("confirming");
   document.getElementById("pfApiKey").type = "password";
-  document.getElementById("toggleKeyVisBtn").textContent = "显示";
+  document.getElementById("toggleKeyVisBtn").textContent = t("btn_show");
+  toggleAllowEmptyKeyUI();
   STATE.formInitialSnapshot = getFormSnapshot();
   document.getElementById("pfName").focus();
 }
@@ -395,24 +531,16 @@ function forceCloseEditorDrawer() {
 
 function requestCloseEditorDrawer() {
   const dirty = getFormSnapshot() !== STATE.formInitialSnapshot;
-  if (!dirty) {
-    forceCloseEditorDrawer();
-    return;
-  }
+  if (!dirty) { forceCloseEditorDrawer(); return; }
   const btn = document.getElementById("cancelEditBtn");
-  if (btn.dataset.armed === "1") {
-    clearTimeout(btn._armTimer);
-    forceCloseEditorDrawer();
-    return;
-  }
+  if (btn.dataset.armed === "1") { clearTimeout(btn._armTimer); forceCloseEditorDrawer(); return; }
   btn.dataset.armed = "1";
-  btn.textContent = "确认放弃修改?";
+  btn.textContent = t("btn_confirm_discard");
   btn.classList.add("confirming");
   btn.focus();
-  showToast("当前表单有未保存修改，再点一次「确认放弃修改?」或按 Esc 放弃", true);
   btn._armTimer = setTimeout(() => {
     btn.dataset.armed = "0";
-    btn.textContent = "取消编辑";
+    btn.textContent = t("btn_cancel_edit");
     btn.classList.remove("confirming");
   }, 3500);
 }
@@ -421,53 +549,60 @@ function resetProfileForm() {
   STATE.editingProfileId = null;
   STATE.cloneFromId = null;
   document.getElementById("pfId").value = "";
-  document.getElementById("editorTitle").textContent = "新建中转站配置";
+  document.getElementById("pfProviderPreset").value = "";
+  document.getElementById("editorTitle").textContent = t("drawer_new_title");
   document.getElementById("pfName").value = "";
   document.getElementById("pfProtocol").value = "openai_chat";
-  document.getElementById("pfCurrency").value = "RMB";
+  document.getElementById("pfCurrency").value = STATE.displayCurrency || "RMB";
   document.getElementById("pfBaseUrl").value = "";
+  document.getElementById("pfAllowEmptyKey").checked = false;
   document.getElementById("pfApiKey").value = "";
   document.getElementById("pfApiKey").placeholder = "sk-...";
   document.getElementById("pfModel").value = "";
+  document.getElementById("pfTags").value = "";
   document.getElementById("pfPriceIn").value = "";
   document.getElementById("pfPriceOut").value = "";
   document.getElementById("pfPriceCR").value = "";
   document.getElementById("pfPriceCW").value = "";
+  document.getElementById("pfTimeoutOverride").value = "";
+  document.getElementById("pfCustomHeaders").value = "";
   document.getElementById("pfNotes").value = "";
-  document.getElementById("fetchModelsHint").textContent = "拉取成功后可在输入框下拉选择";
+  document.getElementById("fetchModelsHint").textContent = t("hint_fetch_models");
 }
 
 function loadProfileIntoForm(id, asClone = false) {
   const p = STATE.profiles.find((x) => x.id === id);
   if (!p) return;
+  document.getElementById("pfProviderPreset").value = "";
   if (asClone) {
     STATE.editingProfileId = null;
     STATE.cloneFromId = p.id;
     document.getElementById("pfId").value = "";
-    document.getElementById("editorTitle").textContent = `克隆新建（基于 ${p.name}）`;
-    document.getElementById("pfName").value = `${p.name}-副本`;
-    document.getElementById("pfApiKey").placeholder = p.is_placeholder
-      ? "请输入真实 API Key"
-      : `留空将沿用原站加密 Key (${p.api_key_masked})`;
+    document.getElementById("editorTitle").textContent = t("drawer_clone_title", { name: p.name });
+    document.getElementById("pfName").value = `${p.name}-Copy`;
+    document.getElementById("pfApiKey").placeholder = p.is_placeholder ? "sk-..." : `Keep ${p.api_key_masked}`;
   } else {
     STATE.editingProfileId = id;
     STATE.cloneFromId = null;
     document.getElementById("pfId").value = p.id;
-    document.getElementById("editorTitle").textContent = `编辑站点：${p.name}`;
+    document.getElementById("editorTitle").textContent = t("drawer_edit_title", { name: p.name });
     document.getElementById("pfName").value = p.name;
-    document.getElementById("pfApiKey").placeholder = p.is_placeholder
-      ? "尚未设置真实 Key，请在此填入 sk-..."
-      : `已保存 ${p.api_key_masked}（留空保留原 Key）`;
+    document.getElementById("pfApiKey").placeholder = p.is_placeholder ? "sk-..." : `${p.api_key_masked}`;
   }
   document.getElementById("pfProtocol").value = p.protocol;
   document.getElementById("pfCurrency").value = p.currency || "RMB";
   document.getElementById("pfBaseUrl").value = p.base_url;
+  document.getElementById("pfAllowEmptyKey").checked = Boolean(p.allow_empty_key);
   document.getElementById("pfApiKey").value = "";
   document.getElementById("pfModel").value = p.model;
+  document.getElementById("pfTags").value = p.tags || "";
   document.getElementById("pfPriceIn").value = p.price_in || "";
   document.getElementById("pfPriceOut").value = p.price_out || "";
   document.getElementById("pfPriceCR").value = p.price_cache_read || "";
   document.getElementById("pfPriceCW").value = p.price_cache_write || "";
+  document.getElementById("pfTimeoutOverride").value = p.timeout_override || "";
+  const hdrs = p.custom_headers && Object.keys(p.custom_headers).length ? JSON.stringify(p.custom_headers) : "";
+  document.getElementById("pfCustomHeaders").value = hdrs;
   document.getElementById("pfNotes").value = p.notes || "";
   renderProfiles();
   openEditorDrawer(asClone ? "new" : "edit");
@@ -479,25 +614,62 @@ function getOrderedProfiles() {
   return [...ready, ...todo];
 }
 
+function getAllUniqueTags() {
+  const set = new Set();
+  for (const p of STATE.profiles) {
+    for (const tg of (p.tags_list || [])) set.add(tg);
+  }
+  return [...set].sort();
+}
+
 function renderProfiles() {
   const ordered = getOrderedProfiles();
+  const allTags = getAllUniqueTags();
+
+  // Dynamic tag filter bar in View 01
+  const tagBar = document.getElementById("profileTagFilterBar");
+  if (!allTags.length) {
+    STATE.profileTagFilter = "";
+    tagBar.classList.add("hidden");
+  } else {
+    tagBar.classList.remove("hidden");
+    tagBar.innerHTML = `<button type="button" class="tag-chip-btn ${!STATE.profileTagFilter ? "active" : ""}" data-tag="">#${esc(t("filter_all"))}</button>` +
+      allTags.map((tg) => `<button type="button" class="tag-chip-btn ${STATE.profileTagFilter === tg ? "active" : ""}" data-tag="${esc(tg)}">#${esc(tg)}</button>`).join("");
+  }
+
+  // Dynamic tag quick-select buttons in View 02
+  const benchTagBar = document.getElementById("benchTagSelectBar");
+  benchTagBar.innerHTML = allTags.slice(0, 5).map((tg) =>
+    `<button type="button" class="tag-chip-btn" data-bench-tag="${esc(tg)}">#${esc(tg)}</button>`
+  ).join("");
+
   const filtered = ordered.filter((p) => {
-    if (STATE.profileFilter === "ready") return !p.is_placeholder;
-    if (STATE.profileFilter === "placeholder") return p.is_placeholder;
+    if (STATE.profileFilter === "ready" && p.is_placeholder) return false;
+    if (STATE.profileFilter === "placeholder" && !p.is_placeholder) return false;
+    if (STATE.profileFilter === "local" && !p.allow_empty_key) return false;
+    if (STATE.profileTagFilter && !(p.tags_list || []).includes(STATE.profileTagFilter)) return false;
     return true;
   });
   document.getElementById("profileCount").textContent = filtered.length;
 
   const tbody = document.getElementById("profilesTableBody");
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">当前筛选下无站点配置</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">${esc(t("empty_profiles"))}</td></tr>`;
   } else {
     tbody.innerHTML = filtered.map((p) => {
-      const sym = p.currency === "USD" ? "$" : "¥";
+      const sym = CURRENCY_SYM[p.currency] || "¥";
       const priceTxt = (p.price_in || p.price_out)
         ? `${sym}${p.price_in} / ${sym}${p.price_out} / ${sym}${p.price_cache_read}`
-        : `<span class="muted">未填单价</span>`;
-      const stateBadge = p.is_placeholder ? tagHtml("待填 Key", "warn") : tagHtml("就绪", "pass");
+        : `<span class="muted">${esc(t("price_unset"))}</span>`;
+      let stateBadge = tagHtml(t("tag_ready"), "pass");
+      if (p.is_placeholder) stateBadge = tagHtml(t("tag_pending_key"), "warn");
+      else if (p.allow_empty_key) stateBadge = tagHtml(t("tag_local_nokey"), "accent");
+      const tagsHtml = (p.tags_list || []).length
+        ? `<div class="tag-row-list">${p.tags_list.map((tg) => tagHtml(tg, "mute")).join("")}</div>`
+        : `<span class="muted">-</span>`;
+      const keyTxt = p.allow_empty_key
+        ? `<span class="muted">${esc(t("key_local_none"))}</span>`
+        : (p.is_placeholder ? esc(t("key_unset")) : esc(p.api_key_masked));
       const rowCls = STATE.editingProfileId === p.id ? "editing-row" : "";
       return `
         <tr class="${rowCls}">
@@ -510,32 +682,35 @@ function renderProfiles() {
             <span class="tag tag-mute">${esc(PROTO_LABELS[p.protocol] || p.protocol)}</span>
             <div class="sub-meta">${esc(p.model)}</div>
           </td>
-          <td class="mono muted nowrap">${p.is_placeholder ? "未设置" : esc(p.api_key_masked)}</td>
+          <td>${tagsHtml}</td>
+          <td class="mono muted nowrap">${keyTxt}</td>
           <td class="num nowrap">${priceTxt}</td>
           <td>
             <div class="action-cell">
-              <button type="button" class="btn-link" data-action="edit" data-id="${p.id}">编辑</button>
-              <button type="button" class="btn-link" data-action="clone" data-id="${p.id}">克隆</button>
-              <button type="button" class="btn-danger-link" data-action="delete" data-id="${p.id}">删除</button>
+              <button type="button" class="btn-link" data-action="edit" data-id="${p.id}">${esc(t("btn_edit"))}</button>
+              <button type="button" class="btn-link" data-action="clone" data-id="${p.id}">${esc(t("btn_clone"))}</button>
+              <button type="button" class="btn-danger-link" data-action="delete" data-id="${p.id}">${esc(t("btn_delete"))}</button>
             </div>
           </td>
         </tr>`;
     }).join("");
   }
 
-  // 同步视图 02 选站清单
+  // Sync View 02 station chips
   const prevChecked = new Set([...document.querySelectorAll(".bench-prof-chk:checked")].map((c) => Number(c.value)));
   const chkWrap = document.getElementById("benchProfileList");
   if (!ordered.length) {
-    chkWrap.innerHTML = `<div class="muted">请先到「01 站点与模型库」添加站点</div>`;
+    chkWrap.innerHTML = `<div class="muted">${esc(t("empty_profiles"))}</div>`;
   } else {
     chkWrap.innerHTML = ordered.map((p) => {
       const checkedAttr = prevChecked.has(p.id) ? "checked" : "";
       const phCls = p.is_placeholder ? "placeholder" : "";
-      const badge = p.is_placeholder ? ` ${tagHtml("待填 Key", "warn")}` : "";
+      const badge = p.is_placeholder
+        ? ` ${tagHtml(t("tag_pending_key"), "warn")}`
+        : (p.allow_empty_key ? ` ${tagHtml(t("tag_local_nokey"), "accent")}` : "");
       return `
         <label class="profile-chk-item ${phCls}">
-          <input type="checkbox" class="bench-prof-chk" value="${p.id}" data-placeholder="${p.is_placeholder ? 1 : 0}" ${checkedAttr} />
+          <input type="checkbox" class="bench-prof-chk" value="${p.id}" data-placeholder="${p.is_placeholder ? 1 : 0}" data-tags="${esc(p.tags || "")}" ${checkedAttr} />
           <div style="min-width:0;">
             <strong>${esc(p.name)}${badge}</strong>
             <small>${esc(PROTO_LABELS[p.protocol] || p.protocol)} · ${esc(p.model)}</small>
@@ -544,15 +719,13 @@ function renderProfiles() {
     }).join("");
   }
 
-  // 同步视图 03 盲测下拉框
+  // Sync View 03 selectors
   const readyProfiles = ordered.filter((p) => !p.is_placeholder);
-  const opts = ordered.map(
-    (p) => `<option value="${p.id}">${p.is_placeholder ? "[待填 Key] " : ""}${esc(p.name)} (${esc(p.model)})</option>`
-  ).join("");
+  const opts = ordered.map((p) => `<option value="${p.id}">${p.is_placeholder ? `[${t("tag_pending_key")}] ` : ""}${esc(p.name)} (${esc(p.model)})</option>`).join("");
   const leftSel = document.getElementById("blindLeftSelect");
   const rightSel = document.getElementById("blindRightSelect");
-  leftSel.innerHTML = opts || `<option value="">请先添加站点</option>`;
-  rightSel.innerHTML = opts || `<option value="">请先添加站点</option>`;
+  leftSel.innerHTML = opts || `<option value="">-</option>`;
+  rightSel.innerHTML = opts || `<option value="">-</option>`;
   if (readyProfiles.length >= 2) {
     leftSel.value = String(readyProfiles[0].id);
     rightSel.value = String(readyProfiles[1].id);
@@ -565,14 +738,10 @@ function renderProfiles() {
 }
 
 function armDeleteButton(btn, onConfirm) {
-  if (btn.dataset.armed === "1") {
-    clearTimeout(btn._armTimer);
-    onConfirm();
-    return;
-  }
+  if (btn.dataset.armed === "1") { clearTimeout(btn._armTimer); onConfirm(); return; }
   btn.dataset.armed = "1";
   const orig = btn.textContent;
-  btn.textContent = "确认删除?";
+  btn.textContent = t("btn_confirm_delete");
   btn.classList.add("confirming");
   btn._armTimer = setTimeout(() => {
     btn.dataset.armed = "0";
@@ -581,7 +750,19 @@ function armDeleteButton(btn, onConfirm) {
   }, 3000);
 }
 
-// ---------------- View 02: Benchmark Workbench & Master-Detail Inspector ----------------
+// ---------------- View 02: Benchmark Workbench ----------------
+
+function renderMethodHelpBox() {
+  const w = STATE.scoringWeights;
+  const m = STATE.trafficMix;
+  const box = document.getElementById("methodHelpBox");
+  if (!box) return;
+  if (STATE.lang === "en") {
+    box.innerHTML = `<strong>Active Weights (${esc(STATE.workloadPreset)})</strong>: Speed ${w.speed} · Sticky Cache ${w.cache} · Tool ${w.tool} · Concurrency ${w.concurrency} · Anti-Spoof/Logic ${w.audit} · Long Context ${w.needle}.<br/><strong>100M Token Mix</strong>: Fresh In ${m.fresh_in}M + Output ${m.output}M + Cache Write ${m.cache_write}M + Reusable Prefix ${m.cache_reusable}M (unified in ${esc(STATE.displayCurrency)}). Customize in 05 Prefs.`;
+  } else {
+    box.innerHTML = `<strong>当前评分权重（${esc(STATE.workloadPreset)}）</strong>：速度 ${w.speed} · 粘滞缓存 ${w.cache} · Tool ${w.tool} · 并发 ${w.concurrency} · 防伪逻辑 ${w.audit} · 长文召回 ${w.needle}。<br/><strong>每亿 Token 流量配比</strong>：新输入 ${m.fresh_in}M + 输出 ${m.output}M + 缓写 ${m.cache_write}M + 复用上下文 ${m.cache_reusable}M（按 ${esc(STATE.displayCurrency)} 统一折算，可在「05 设置」自由定制）。`;
+  }
+}
 
 function toggleConfigTray(forceCollapsed) {
   const tray = document.getElementById("benchConfigTray");
@@ -590,7 +771,7 @@ function toggleConfigTray(forceCollapsed) {
     ? tray.classList.toggle("collapsed", forceCollapsed)
     : tray.classList.toggle("collapsed");
   btn.setAttribute("aria-expanded", String(!collapsed));
-  btn.textContent = collapsed ? "展开选站与模块 ▾" : "收起选站与模块 ▴";
+  btn.textContent = collapsed ? t("btn_tray_expand") : t("btn_tray_collapse");
 }
 
 function readBenchOptions() {
@@ -610,8 +791,7 @@ function readBenchOptions() {
 }
 
 function estimateTokensPerStation(opt) {
-  let inTok = 0;
-  let outTok = 0;
+  let inTok = 0, outTok = 0;
   if (opt.core_speed) { inTok += 60; outTok += 240; }
   if (opt.core_cache) { inTok += 5400 * opt.cache_rounds; outTok += 20 * opt.cache_rounds; }
   if (opt.core_tool) { inTok += 260; outTok += 80; }
@@ -627,7 +807,7 @@ function resetBenchConfirmState() {
   clearTimeout(btn._armTimer);
   btn.dataset.armed = "0";
   btn.classList.remove("confirming");
-  btn.textContent = "开始批量体检";
+  btn.textContent = t("btn_start_bench");
 }
 
 function updateBenchCostPreview() {
@@ -636,23 +816,23 @@ function updateBenchCostPreview() {
   const readyChks = [...document.querySelectorAll('.bench-prof-chk[data-placeholder="0"]')];
   const allReadyChecked = readyChks.length > 0 && readyChks.every((c) => c.checked);
 
-  document.getElementById("benchProfileHeading").textContent =
-    `1. 待测站点（${checkedIds.length}/${readyChks.length} 就绪）`;
-  document.getElementById("selectAllProfilesBtn").textContent = allReadyChecked ? "取消全选" : "全选就绪";
+  document.getElementById("benchProfileHeading").textContent = t("bench_step1", { sel: checkedIds.length, ready: readyChks.length });
+  document.getElementById("selectAllProfilesBtn").textContent = allReadyChecked ? t("btn_unselect_all") : t("btn_select_all_ready");
 
   const preview = document.getElementById("benchCostPreview");
   const summaryEl = document.getElementById("benchPresetSummary");
   const compactMod = document.getElementById("modulesCompactSummary");
 
+  const isEn = STATE.lang === "en";
   const parts = [];
-  if (opt.core_speed) parts.push("速度");
-  if (opt.core_cache) parts.push(`${opt.cache_rounds}轮缓存`);
+  if (opt.core_speed) parts.push(isEn ? "Speed" : "速度");
+  if (opt.core_cache) parts.push(isEn ? `${opt.cache_rounds}T Cache` : `${opt.cache_rounds}轮缓存`);
   if (opt.core_tool) parts.push("Tool");
-  if (opt.core_concurrency) parts.push(`${opt.concurrency}并发`);
-  if (opt.audit_pack) parts.push("防伪审计");
-  if (opt.agentic_loop) parts.push("Agentic闭环");
-  if (opt.needle_tiers.length) parts.push(`捞针 ${opt.needle_tiers.join("/")}K`);
-  const desc = parts.length ? parts.join(" · ") : "未勾选任何模块";
+  if (opt.core_concurrency) parts.push(isEn ? `${opt.concurrency}× Conc` : `${opt.concurrency}并发`);
+  if (opt.audit_pack) parts.push(isEn ? "Audit" : "防伪审计");
+  if (opt.agentic_loop) parts.push("Agentic");
+  if (opt.needle_tiers.length) parts.push(`${isEn ? "Needle" : "捞针"} ${opt.needle_tiers.join("/")}K`);
+  const desc = parts.length ? parts.join(" · ") : "-";
   summaryEl.textContent = desc;
   compactMod.textContent = desc;
 
@@ -661,7 +841,7 @@ function updateBenchCostPreview() {
   const running = Boolean(STATE.benchPollTimer);
 
   if (!checkedIds.length || !parts.length) {
-    preview.textContent = !checkedIds.length ? "请勾选待测站点" : "请至少勾选一个模块";
+    preview.textContent = !checkedIds.length ? t("preview_pick_station") : t("preview_pick_mod");
     preview.classList.remove("warn");
     if (!running) startBtn.disabled = true;
     startBtn.dataset.needConfirm = "0";
@@ -671,26 +851,30 @@ function updateBenchCostPreview() {
 
   if (!running) startBtn.disabled = false;
   const { inTok, outTok } = estimateTokensPerStation(opt);
-  let totalRmb = 0;
+  let totalDisp = 0;
+  let totalUsd = 0;
   let placeholderWarn = 0;
   for (const id of checkedIds) {
     const p = STATE.profiles.find((x) => x.id === id);
     if (!p) continue;
     if (p.is_placeholder) placeholderWarn++;
-    const mult = p.currency === "USD" ? 7.2 : 1.0;
-    totalRmb += ((inTok / 1e6) * (p.price_in || 0) + (outTok / 1e6) * (p.price_out || 0)) * mult;
+    const rawCost = (inTok / 1e6) * (p.price_in || 0) + (outTok / 1e6) * (p.price_out || 0);
+    totalDisp += convertCurrency(rawCost, p.currency || "RMB", STATE.displayCurrency);
+    totalUsd += convertCurrency(rawCost, p.currency || "RMB", "USD");
   }
   const tokK = Math.round((inTok + outTok) * checkedIds.length / 1000);
-  startBtn.dataset.needConfirm = (placeholderWarn > 0 || totalRmb >= 1.0) ? "1" : "0";
-  startBtn.dataset.estRmb = totalRmb.toFixed(2);
+  const sym = CURRENCY_SYM[STATE.displayCurrency] || "¥";
+  const costStr = `${sym}${totalDisp.toFixed(STATE.displayCurrency === "JPY" ? 1 : 3)}`;
+  startBtn.dataset.needConfirm = (placeholderWarn > 0 || totalUsd >= 0.15) ? "1" : "0";
+  startBtn.dataset.estDisp = costStr;
   startBtn.dataset.phCount = String(placeholderWarn);
 
   if (placeholderWarn > 0) {
-    preview.textContent = `含 ${placeholderWarn} 个待填 Key 站 · ~${tokK}K tok · 预估 ¥${totalRmb.toFixed(3)}`;
+    preview.textContent = t("preview_with_ph", { ph: placeholderWarn, k: tokK, cost: costStr });
     preview.classList.add("warn");
   } else {
-    preview.textContent = `已选 ${checkedIds.length} 站 · ~${tokK}K tok · 预估 ¥${totalRmb.toFixed(3)}`;
-    preview.classList.toggle("warn", totalRmb >= 1.0);
+    preview.textContent = t("preview_ready", { n: checkedIds.length, k: tokK, cost: costStr });
+    preview.classList.toggle("warn", totalUsd >= 0.15);
   }
   updateHeaderContext();
 }
@@ -722,7 +906,7 @@ function applyPreset(preset) {
     document.querySelectorAll(".needle-chk").forEach((c) => { c.checked = c.value === "16"; });
     panel.classList.add("hidden");
     compact.classList.remove("hidden");
-    toggleBtn.textContent = "展开微调";
+    toggleBtn.textContent = t("btn_expand_mod");
   } else if (preset === "deep") {
     document.getElementById("optSpeed").checked = true;
     document.getElementById("optCache").checked = true;
@@ -735,11 +919,11 @@ function applyPreset(preset) {
     document.querySelectorAll(".needle-chk").forEach((c) => { c.checked = c.value === "32" || c.value === "64"; });
     panel.classList.add("hidden");
     compact.classList.remove("hidden");
-    toggleBtn.textContent = "展开微调";
+    toggleBtn.textContent = t("btn_expand_mod");
   } else {
     panel.classList.remove("hidden");
     compact.classList.add("hidden");
-    toggleBtn.textContent = "收起微调";
+    toggleBtn.textContent = t("btn_collapse_mod");
   }
   updateBenchCostPreview();
 }
@@ -747,11 +931,7 @@ function applyPreset(preset) {
 function renderScoreBar(score) {
   const val = Number(score || 0);
   const cls = val >= 85 ? "good" : (val < 60 ? "bad" : "");
-  return `
-    <span class="score-cell">
-      <span class="score-bar" aria-hidden="true"><span class="score-bar-fill ${cls}" style="width:${Math.min(100, val)}%"></span></span>
-      <strong>${val}</strong>
-    </span>`;
+  return `<span class="score-cell"><span class="score-bar" aria-hidden="true"><span class="score-bar-fill ${cls}" style="width:${Math.min(100, val)}%"></span></span><strong>${val}</strong></span>`;
 }
 
 function renderCacheMicroBars(rounds, status) {
@@ -761,24 +941,14 @@ function renderCacheMicroBars(rounds, status) {
     const cls = i === 0 ? "" : (pct >= 80 ? "hi" : (pct >= 35 ? "mid" : "lo"));
     return `<span class="cache-bar-col ${cls}" style="height:${h}%" title="R${i + 1}: ${pct}%"></span>`;
   }).join("");
-  return `
-    <div>
-      <span class="cache-inline"><span class="cache-bars" aria-hidden="true">${bars}</span>${statusTag(status)}</span>
-      <div class="sub-meta">${rounds.map((x) => `${Math.round(x)}%`).join("→")}</div>
-    </div>`;
-}
-
-function renderAuditStack(spoof, logic) {
-  return `<div class="badge-stack">${statusTag(spoof, "防伪")}${statusTag(logic, "逻辑")}</div>`;
+  return `<div><span class="cache-inline"><span class="cache-bars" aria-hidden="true">${bars}</span>${statusTag(status)}</span><div class="sub-meta">${rounds.map((x) => `${Math.round(x)}%`).join("→")}</div></div>`;
 }
 
 function selectBenchRun(id, switchToDiag = true) {
   STATE.benchInspectingId = id;
   const r = STATE.benchResults.find((x) => x.id === id) || null;
-  document.getElementById("benchDiagPanel").innerHTML = renderRunInspectorHTML(r);
-  document.getElementById("benchJsonBox").textContent = r
-    ? JSON.stringify({ summary: r.summary, details: r.details }, null, 2)
-    : "尚无选中记录的 JSON 详情";
+  document.getElementById("benchDiagPanel").innerHTML = renderRunInspectorHTML(r, "bench");
+  document.getElementById("benchJsonBox").textContent = r ? JSON.stringify({ summary: r.summary, details: r.details }, null, 2) : "-";
   document.querySelectorAll("#benchResultsBody tr[data-run-id]").forEach((tr) => {
     tr.classList.toggle("selected-row", Number(tr.dataset.runId) === id);
   });
@@ -790,7 +960,7 @@ function renderBenchResults(results) {
   const tbody = document.getElementById("benchResultsBody");
   const exportBtn = document.getElementById("exportCurrentBtn");
   if (!STATE.benchResults.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">勾选上方就绪站点并点击「开始批量体检」，点击任一结果行即可在右侧展开完整示波诊断、并发与防伪逐项核验</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${esc(t("empty_bench_results"))}</td></tr>`;
     exportBtn.disabled = true;
     selectBenchRun(null, false);
     return;
@@ -807,18 +977,17 @@ function renderBenchResults(results) {
   tbody.innerHTML = STATE.benchResults.map((r) => {
     const s = r.summary || {};
     const c = s.cost_estimate || {};
-    const sym = c.currency === "USD" ? "$" : "¥";
-    let costHtml = `<span class="muted">未填</span>`;
+    let costHtml = `<span class="muted">${esc(t("price_unset"))}</span>`;
     if (c.has_price) {
       const prem = c.ideal_100m > 0 ? Math.round((c.effective_100m - c.ideal_100m) / c.ideal_100m * 100) : 0;
       const premTxt = prem > 5 ? ` · +${prem}%` : "";
-      costHtml = `<strong>${sym}${fmtNum(c.effective_100m, 2)}</strong><div class="sub-meta">理论 ${sym}${fmtNum(c.ideal_100m, 2)}${premTxt}</div>`;
+      costHtml = `<strong>${fmtDisplayCost(c.effective_100m, c.currency)}</strong><div class="sub-meta">${esc(t("cost_ideal_prefix"))} ${fmtDisplayCost(c.ideal_100m, c.currency)}${premTxt}</div>`;
     }
     const isBest = STATE.benchResults.length > 1 && (s.overall_score || 0) === bestScore;
     const isSel = r.id === STATE.benchInspectingId;
     return `
       <tr class="clickable-row ${isBest ? "best-row" : ""} ${isSel ? "selected-row" : ""}" data-run-id="${r.id}">
-        <td class="col-station"><strong>${esc(r.profile_name)}</strong>${isBest ? " " + tagHtml("榜首", "accent") : ""}<div class="sub-meta">${esc(r.model)}</div></td>
+        <td class="col-station"><strong>${esc(r.profile_name)}</strong>${isBest ? " " + tagHtml(t("badge_top"), "accent") : ""}<div class="sub-meta">${esc(r.model)}</div></td>
         <td class="num">${renderScoreBar(s.overall_score)}</td>
         <td class="num nowrap">${s.ttfb != null ? fmtNum(s.ttfb, 2) + "s" : "-"} / ${s.tps != null ? fmtNum(s.tps, 1) : "-"}</td>
         <td>${renderCacheMicroBars(s.cache_rounds, s.cache_status)}</td>
@@ -831,10 +1000,9 @@ function renderBenchResults(results) {
 
 async function pollBenchmark() {
   try {
-    const st = await api().get_benchmark_status();
+    const st = await callApi("get_benchmark_status");
     const logs = st.logs || [];
     const logBox = document.getElementById("benchLogBox");
-
     if (logs.length > STATE.renderedLogCount) {
       const delta = logs.slice(STATE.renderedLogCount).join("\n") + "\n";
       if (STATE.renderedLogCount === 0) logBox.textContent = delta;
@@ -845,8 +1013,8 @@ async function pollBenchmark() {
 
     document.getElementById("benchProgressLabel").textContent = `${st.progress} / ${st.total}`;
     document.getElementById("benchStatusText").textContent = st.running
-      ? `运行中 ${fmtNum(st.elapsed, 0)}s · ${st.current_name || "..."} (${st.progress}/${st.total})`
-      : (st.cancelled ? "已中止" : "已完成");
+      ? t("status_running", { sec: fmtNum(st.elapsed, 0), name: st.current_name || "...", done: st.progress, total: st.total })
+      : (st.cancelled ? t("status_aborted") : t("status_done"));
 
     const results = st.results || [];
     if (results.length > STATE.renderedResultCount) {
@@ -859,33 +1027,55 @@ async function pollBenchmark() {
       STATE.benchPollTimer = null;
       document.getElementById("stopBenchBtn").classList.add("hidden");
       updateBenchCostPreview();
-      STATE.runs = await api().list_runs(STATE.historyFilter);
+      STATE.runs = await callApi("list_runs", STATE.historyFilter);
       renderHistory();
-      if (results.length) {
-        selectBenchRun(STATE.benchInspectingId || results[0].id, true);
-      }
-      if (st.error) showToast(`体检异常：${st.error}`, true);
-      else if (st.cancelled) showToast("已安全中止批量体检，已完成站点已保留");
-      else showToast("批量体检完成，结果已保存到本地历史档案");
+      if (results.length) selectBenchRun(STATE.benchInspectingId || results[0].id, true);
+      if (st.error) showToast(st.error, true);
     }
   } catch (err) {
     clearInterval(STATE.benchPollTimer);
     STATE.benchPollTimer = null;
     document.getElementById("stopBenchBtn").classList.add("hidden");
     updateBenchCostPreview();
-    showToast(`轮询通信异常：${err}`, true);
+    showToast(String(err), true);
   }
 }
 
-// ---------------- View 03: Blind Arena & Win-Rate History ----------------
+// ---------------- View 03: Blind Arena & Custom Prompt Library ----------------
+
+function getActiveBuiltinPrompts() {
+  return STATE.blindPromptsByLang[STATE.lang] || STATE.blindPromptsByLang["zh-CN"] || [];
+}
 
 function renderBlindPrompts() {
   const sel = document.getElementById("blindPresetSelect");
-  sel.innerHTML = STATE.blindPrompts.map(
-    (p, idx) => `<option value="${idx}">${esc(p.title)}</option>`
-  ).join("") + `<option value="custom">自定义题目</option>`;
-  if (STATE.blindPrompts.length) {
-    document.getElementById("blindPromptInput").value = STATE.blindPrompts[0].prompt;
+  const prevVal = sel.value;
+  const builtins = getActiveBuiltinPrompts();
+  let html = builtins.map((p, idx) => `<option value="b:${idx}">${esc(p.title)}</option>`).join("");
+  if (STATE.customPrompts.length) {
+    html += STATE.customPrompts.map((cp) => `<option value="c:${cp.id}">[Saved] ${esc(cp.title)}</option>`).join("");
+  }
+  html += `<option value="custom">${STATE.lang === "en" ? "Custom Prompt..." : "自定义题目..."}</option>`;
+  sel.innerHTML = html;
+
+  if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
+    sel.value = prevVal;
+  } else if (builtins.length) {
+    sel.value = "b:0";
+  }
+  syncBlindPromptSelection();
+}
+
+function syncBlindPromptSelection() {
+  const val = document.getElementById("blindPresetSelect").value;
+  const delBtn = document.getElementById("delCustomPromptBtn");
+  delBtn.classList.toggle("hidden", !val.startsWith("c:"));
+  if (val.startsWith("b:")) {
+    const p = getActiveBuiltinPrompts()[Number(val.slice(2))];
+    if (p) document.getElementById("blindPromptInput").value = p.prompt;
+  } else if (val.startsWith("c:")) {
+    const cp = STATE.customPrompts.find((x) => x.id === Number(val.slice(2)));
+    if (cp) document.getElementById("blindPromptInput").value = cp.prompt;
   }
 }
 
@@ -893,13 +1083,13 @@ function renderBlindResult() {
   const b = STATE.activeBlind;
   if (!b) return;
   const masked = b.blind_mode && !STATE.revealedBlind;
-  document.getElementById("blindALabel").textContent = masked ? "候选 A（盲测中）" : b.left_name;
+  document.getElementById("blindALabel").textContent = masked ? t("blind_masked_a") : b.left_name;
   document.getElementById("blindAModel").textContent = masked ? "" : ` · ${b.left_model}`;
-  document.getElementById("blindBLabel").textContent = masked ? "候选 B（盲测中）" : b.right_name;
+  document.getElementById("blindBLabel").textContent = masked ? t("blind_masked_b") : b.right_name;
   document.getElementById("blindBModel").textContent = masked ? "" : ` · ${b.right_model}`;
 
   const fmtM = (r) => r.ok
-    ? `TTFB ${fmtNum(r.ttfb, 2)}s | 总 ${fmtNum(r.total, 2)}s | ${fmtNum(r.tps, 1)} t/s | ${r.output_tokens} tok`
+    ? `TTFB ${fmtNum(r.ttfb, 2)}s | ${fmtNum(r.total, 2)}s | ${fmtNum(r.tps, 1)} t/s | ${r.output_tokens} tok`
     : `FAIL: ${r.error}`;
   document.getElementById("blindAMetrics").textContent = fmtM(b.left);
   document.getElementById("blindBMetrics").textContent = fmtM(b.right);
@@ -908,13 +1098,14 @@ function renderBlindResult() {
 
   const diffStrip = document.getElementById("blindDiffStrip");
   if (b.left.ok && b.right.ok) {
+    const isEn = STATE.lang === "en";
     const ttfbDiff = b.left.ttfb < b.right.ttfb
-      ? `首字速度：A 快 ${Math.round((1 - b.left.ttfb / b.right.ttfb) * 100)}%`
-      : `首字速度：B 快 ${Math.round((1 - b.right.ttfb / b.left.ttfb) * 100)}%`;
+      ? (isEn ? `TTFB: A ${Math.round((1 - b.left.ttfb / b.right.ttfb) * 100)}% faster` : `首字速度：A 快 ${Math.round((1 - b.left.ttfb / b.right.ttfb) * 100)}%`)
+      : (isEn ? `TTFB: B ${Math.round((1 - b.right.ttfb / b.left.ttfb) * 100)}% faster` : `首字速度：B 快 ${Math.round((1 - b.right.ttfb / b.left.ttfb) * 100)}%`);
     const tpsDiff = b.left.tps >= b.right.tps
-      ? `吞吐速率：A 高 ${Math.round((b.left.tps / Math.max(b.right.tps, 0.1) - 1) * 100)}%`
-      : `吞吐速率：B 高 ${Math.round((b.right.tps / Math.max(b.left.tps, 0.1) - 1) * 100)}%`;
-    diffStrip.innerHTML = `${tagHtml("量化速差", "accent")} <span class="mono">${ttfbDiff}</span> · <span class="mono">${tpsDiff}</span>`;
+      ? (isEn ? `TPS: A +${Math.round((b.left.tps / Math.max(b.right.tps, 0.1) - 1) * 100)}%` : `吞吐速率：A 高 ${Math.round((b.left.tps / Math.max(b.right.tps, 0.1) - 1) * 100)}%`)
+      : (isEn ? `TPS: B +${Math.round((b.right.tps / Math.max(b.left.tps, 0.1) - 1) * 100)}%` : `吞吐速率：B 高 ${Math.round((b.right.tps / Math.max(b.left.tps, 0.1) - 1) * 100)}%`);
+    diffStrip.innerHTML = `${tagHtml(t("blind_speed_tag"), "accent")} <span class="mono">${esc(ttfbDiff)}</span> · <span class="mono">${esc(tpsDiff)}</span>`;
     diffStrip.classList.remove("hidden");
   } else {
     diffStrip.classList.add("hidden");
@@ -933,23 +1124,23 @@ function renderBlindHistory() {
   const tbody = document.getElementById("blindHistoryBody");
   const summary = document.getElementById("blindWinSummary");
   if (!STATE.blindHistory.length) {
-    summary.textContent = "尚无投票记录";
-    tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">完成双站对比并点击下方投票按钮，此处将自动累计各站盲测胜率</td></tr>`;
+    summary.textContent = t("blind_no_votes");
+    tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">${esc(t("blind_empty_hist"))}</td></tr>`;
     return;
   }
   const wins = {};
   for (const h of STATE.blindHistory) {
-    if (h.winner && h.winner !== "平局") wins[h.winner] = (wins[h.winner] || 0) + 1;
+    if (h.winner && h.winner !== "平局" && h.winner !== "Tie") wins[h.winner] = (wins[h.winner] || 0) + 1;
   }
-  const topWins = Object.entries(wins).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ${v}胜`).join(" · ");
-  summary.textContent = topWins ? `胜场排行：${topWins}` : "暂无单边胜出";
+  const topWins = Object.entries(wins).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ${v}W`).join(" · ");
+  summary.textContent = topWins || "-";
 
   tbody.innerHTML = STATE.blindHistory.map((h) => `
     <tr>
       <td class="mono muted nowrap">${fmtTime(h.created_at)}</td>
       <td>${esc(h.prompt_title)}</td>
       <td class="mono">${esc(h.left_name)} <span class="muted">vs</span> ${esc(h.right_name)}</td>
-      <td>${h.winner ? tagHtml(h.winner, h.winner === "平局" ? "mute" : "accent") : tagHtml("未投票", "mute")}</td>
+      <td>${h.winner ? tagHtml(h.winner, (h.winner === "平局" || h.winner === "Tie") ? "mute" : "accent") : tagHtml(t("blind_unvoted"), "mute")}</td>
     </tr>
   `).join("");
   updateHeaderContext();
@@ -957,56 +1148,48 @@ function renderBlindHistory() {
 
 async function pollBlind() {
   try {
-    const st = await api().get_blind_status();
-    document.getElementById("blindElapsedLabel").textContent = st.running ? `已耗时 ${fmtNum(st.elapsed, 0)}s` : "";
+    const st = await callApi("get_blind_status");
+    document.getElementById("blindElapsedLabel").textContent = st.running ? `${fmtNum(st.elapsed, 0)}s` : "";
     if (!st.running) {
       clearInterval(STATE.blindPollTimer);
       STATE.blindPollTimer = null;
       document.getElementById("runBlindBtn").disabled = false;
       document.getElementById("stopBlindBtn").classList.add("hidden");
-      if (st.cancelled) {
-        showToast("已取消前台等待（已发出的上游请求可能仍产生少量计费）");
-        return;
-      }
-      if (st.error) {
-        showToast(`盲测失败：${st.error}`, true);
-        return;
-      }
+      if (st.cancelled) return;
+      if (st.error) { showToast(st.error, true); return; }
       STATE.activeBlind = st.result;
       STATE.revealedBlind = false;
       renderBlindResult();
-      const boot = await api().get_bootstrap();
+      const boot = await callApi("get_bootstrap");
       STATE.blindHistory = boot.blind_history || [];
       renderBlindHistory();
-      showToast("双站输出完成，可直接盲测对比并投票");
     }
   } catch (err) {
     clearInterval(STATE.blindPollTimer);
     STATE.blindPollTimer = null;
     document.getElementById("runBlindBtn").disabled = false;
     document.getElementById("stopBlindBtn").classList.add("hidden");
-    showToast(`盲测轮询异常：${err}`, true);
+    showToast(String(err), true);
   }
 }
 
-// ---------------- View 04: Charcoal KPI Band & Master-Detail Audit Ledger ----------------
+// ---------------- View 04: History KPI Band & Audit Inspector ----------------
 
 function renderHistoryKpis() {
   const strip = document.getElementById("historyKpiStrip");
   if (!STATE.runs.length) {
-    const sub = STATE.historyFilter ? `筛选「${STATE.historyFilter}」无匹配` : "等待首次体检";
     strip.innerHTML = `
-      <div class="kpi-cell"><div class="kpi-label">TOP SCORE · 最高综合分</div><div class="kpi-value">-</div><div class="kpi-sub">${esc(sub)}</div></div>
-      <div class="kpi-cell"><div class="kpi-label">MIN REAL BILL · 最低每亿</div><div class="kpi-value">-</div><div class="kpi-sub">统一人民币折算</div></div>
-      <div class="kpi-cell"><div class="kpi-label">PEAK SPEED · 峰值吞吐</div><div class="kpi-value">-</div><div class="kpi-sub">-</div></div>
-      <div class="kpi-cell"><div class="kpi-label">CACHE ANOMALY · 掉缓存预警</div><div class="kpi-value">0 条</div><div class="kpi-sub">SQLite 便携档案</div></div>`;
+      <div class="kpi-cell"><div class="kpi-label">${esc(t("kpi_top_score"))}</div><div class="kpi-value">-</div><div class="kpi-sub">${esc(t("kpi_wait_first"))}</div></div>
+      <div class="kpi-cell"><div class="kpi-label">${esc(t("kpi_min_bill"))}</div><div class="kpi-value">-</div><div class="kpi-sub">${esc(STATE.displayCurrency)}</div></div>
+      <div class="kpi-cell"><div class="kpi-label">${esc(t("kpi_peak_speed"))}</div><div class="kpi-value">-</div><div class="kpi-sub">-</div></div>
+      <div class="kpi-cell"><div class="kpi-label">${esc(t("kpi_anomaly"))}</div><div class="kpi-value">0</div><div class="kpi-sub">SQLite</div></div>`;
     return;
   }
 
   const bestScoreRun = [...STATE.runs].sort((a, b) => ((b.summary?.overall_score || 0) - (a.summary?.overall_score || 0)))[0];
   const pricedRuns = STATE.runs.filter((r) => r.summary?.cost_estimate?.has_price);
   const cheapestRun = pricedRuns.length
-    ? [...pricedRuns].sort((a, b) => costToRmb(a.summary.cost_estimate) - costToRmb(b.summary.cost_estimate))[0]
+    ? [...pricedRuns].sort((a, b) => costInDisplayCurrency(a.summary.cost_estimate) - costInDisplayCurrency(b.summary.cost_estimate))[0]
     : null;
   const fastestRun = [...STATE.runs].sort((a, b) => ((b.summary?.tps || 0) - (a.summary?.tps || 0)))[0];
   const flakyRuns = STATE.runs.filter((r) => {
@@ -1015,32 +1198,31 @@ function renderHistoryKpis() {
   });
 
   const cheapVal = cheapestRun
-    ? `${cheapestRun.summary.cost_estimate.currency === "USD" ? "$" : "¥"}${fmtNum(cheapestRun.summary.cost_estimate.effective_100m, 2)}`
+    ? fmtDisplayCost(cheapestRun.summary.cost_estimate.effective_100m, cheapestRun.summary.cost_estimate.currency)
     : "-";
-  const anomalyVal = flakyRuns.length ? `${flakyRuns.length} 条异常` : `${STATE.runs.length} 条全绿`;
-  const anomalySub = flakyRuns.length
-    ? `${flakyRuns[0].profile_name} · 覆盖 ${new Set(STATE.runs.map((r) => r.profile_name)).size} 站`
-    : `覆盖 ${new Set(STATE.runs.map((r) => r.profile_name)).size} 个中转配置`;
+  const coverN = new Set(STATE.runs.map((r) => r.profile_name)).size;
+  const anomalyVal = flakyRuns.length ? t("kpi_anomaly_cnt", { n: flakyRuns.length }) : t("kpi_all_green", { n: STATE.runs.length });
+  const anomalySub = flakyRuns.length ? `${flakyRuns[0].profile_name} · ${t("kpi_cover", { n: coverN })}` : t("kpi_cover", { n: coverN });
 
   strip.innerHTML = `
     <div class="kpi-cell">
-      <div class="kpi-label">TOP SCORE · 最高综合分</div>
+      <div class="kpi-label">${esc(t("kpi_top_score"))}</div>
       <div class="kpi-value">${bestScoreRun.summary?.overall_score ?? 0} <span style="font-size:14px;opacity:0.65">/ 100</span></div>
       <div class="kpi-sub">${esc(bestScoreRun.profile_name)} · ${esc(bestScoreRun.model)}</div>
     </div>
     <div class="kpi-cell">
-      <div class="kpi-label">MIN REAL BILL · 最低每亿实付</div>
+      <div class="kpi-label">${esc(t("kpi_min_bill"))} (${esc(STATE.displayCurrency)})</div>
       <div class="kpi-value">${cheapVal}</div>
-      <div class="kpi-sub">${cheapestRun ? esc(cheapestRun.profile_name) : "请补充站点单价"}</div>
+      <div class="kpi-sub">${cheapestRun ? esc(cheapestRun.profile_name) : esc(t("price_unset"))}</div>
     </div>
     <div class="kpi-cell">
-      <div class="kpi-label">PEAK SPEED · 实测峰值吞吐</div>
+      <div class="kpi-label">${esc(t("kpi_peak_speed"))}</div>
       <div class="kpi-value">${fmtNum(fastestRun.summary?.tps, 1)} <span style="font-size:14px;opacity:0.65">t/s</span></div>
       <div class="kpi-sub">${esc(fastestRun.profile_name)} · TTFB ${fmtNum(fastestRun.summary?.ttfb, 2)}s</div>
     </div>
     <div class="kpi-cell">
-      <div class="kpi-label">CACHE ANOMALY · 掉缓存预警</div>
-      <div class="kpi-value ${flakyRuns.length ? "alert-val" : ""}">${anomalyVal}</div>
+      <div class="kpi-label">${esc(t("kpi_anomaly"))}</div>
+      <div class="kpi-value ${flakyRuns.length ? "alert-val" : ""}">${esc(anomalyVal)}</div>
       <div class="kpi-sub">${esc(anomalySub)}</div>
     </div>`;
 }
@@ -1062,7 +1244,7 @@ function updateSortIndicators() {
 function updateHistoryExportButton() {
   const cnt = document.querySelectorAll(".hist-chk:checked").length;
   const btn = document.getElementById("exportSelectedHistoryBtn");
-  btn.textContent = `导出勾选 (${cnt})`;
+  btn.textContent = t("btn_export_selected", { n: cnt });
   btn.disabled = cnt === 0;
 }
 
@@ -1073,7 +1255,7 @@ function sortRunsList(list) {
     if (key === "overall_score") return r.summary?.overall_score ?? -1;
     if (key === "tps") return r.summary?.tps ?? -1;
     if (key === "cache_avg_hit") return r.summary?.cache_avg_hit ?? -1;
-    if (key === "effective_100m") return costToRmb(r.summary?.cost_estimate);
+    if (key === "effective_100m") return costInDisplayCurrency(r.summary?.cost_estimate);
     return 0;
   };
   return [...list].sort((a, b) => asc ? getVal(a) - getVal(b) : getVal(b) - getVal(a));
@@ -1082,10 +1264,8 @@ function sortRunsList(list) {
 function showRunDetail(id) {
   const r = STATE.runs.find((x) => x.id === id) || null;
   STATE.inspectingRunId = r ? r.id : null;
-  document.getElementById("historyDiagPanel").innerHTML = renderRunInspectorHTML(r);
-  document.getElementById("historyJsonBox").textContent = r
-    ? JSON.stringify({ summary: r.summary, details: r.details }, null, 2)
-    : "尚无选中记录";
+  document.getElementById("historyDiagPanel").innerHTML = renderRunInspectorHTML(r, "history");
+  document.getElementById("historyJsonBox").textContent = r ? JSON.stringify({ summary: r.summary, details: r.details }, null, 2) : "-";
   document.getElementById("historyInspectTime").textContent = r ? fmtTime(r.created_at) : "-";
   document.querySelectorAll("#historyTableBody tr[data-run-id]").forEach((tr) => {
     tr.classList.toggle("selected-row", r && Number(tr.dataset.runId) === r.id);
@@ -1098,8 +1278,8 @@ function renderHistory() {
   const tbody = document.getElementById("historyTableBody");
   if (!STATE.runs.length) {
     tbody.innerHTML = STATE.historyFilter
-      ? `<tr><td colspan="8" class="empty-cell">未找到包含「${esc(STATE.historyFilter)}」的站点或模型记录 <button type="button" class="btn-link" data-action="clear-filter">清空筛选</button></td></tr>`
-      : `<tr><td colspan="8" class="empty-cell">暂无历史体检记录</td></tr>`;
+      ? `<tr><td colspan="8" class="empty-cell">${esc(t("empty_history_match", { q: STATE.historyFilter }))} <button type="button" class="btn-link" data-action="clear-filter">${esc(t("btn_clear_filter"))}</button></td></tr>`
+      : `<tr><td colspan="8" class="empty-cell">${esc(t("empty_history"))}</td></tr>`;
     showRunDetail(null);
     updateHistoryExportButton();
     updateHeaderContext();
@@ -1107,36 +1287,97 @@ function renderHistory() {
   }
 
   const sorted = sortRunsList(STATE.runs);
-  if (!STATE.runs.some((x) => x.id === STATE.inspectingRunId)) {
-    STATE.inspectingRunId = sorted[0].id;
-  }
+  if (!STATE.runs.some((x) => x.id === STATE.inspectingRunId)) STATE.inspectingRunId = sorted[0].id;
 
   tbody.innerHTML = sorted.map((r) => {
     const s = r.summary || {};
     const c = s.cost_estimate || {};
-    const sym = c.currency === "USD" ? "$" : "¥";
-    const costTxt = c.has_price ? `${sym}${fmtNum(c.effective_100m, 2)}` : "-";
+    const costTxt = c.has_price ? fmtDisplayCost(c.effective_100m, c.currency) : "-";
     const rowCls = STATE.inspectingRunId === r.id ? "selected-row" : "";
     return `
       <tr class="clickable-row ${rowCls}" data-run-id="${r.id}">
-        <td><input type="checkbox" class="hist-chk" value="${r.id}" aria-label="勾选记录 ${esc(r.profile_name)}" /></td>
+        <td><input type="checkbox" class="hist-chk" value="${r.id}" aria-label="${esc(r.profile_name)}" /></td>
         <td class="mono muted nowrap">${fmtTime(r.created_at).replace(" ", "<br/>")}</td>
         <td class="col-station"><strong>${esc(r.profile_name)}</strong><div class="sub-meta">${esc(r.model)}</div></td>
         <td class="num">${renderScoreBar(s.overall_score)}</td>
         <td class="num nowrap">${s.ttfb != null ? fmtNum(s.ttfb, 2) + "s" : "-"} / ${s.tps != null ? fmtNum(s.tps, 1) : "-"}</td>
         <td>${renderCacheMicroBars(s.cache_rounds, s.cache_status)}</td>
         <td class="num nowrap"><strong>${costTxt}</strong></td>
-        <td>
-          <div class="action-cell">
-            <button type="button" class="btn-danger-link" data-action="delete" data-id="${r.id}">删除</button>
-          </div>
-        </td>
+        <td><div class="action-cell"><button type="button" class="btn-danger-link" data-action="delete" data-id="${r.id}">${esc(t("btn_delete"))}</button></div></td>
       </tr>`;
   }).join("");
 
   showRunDetail(STATE.inspectingRunId);
   updateHistoryExportButton();
   updateHeaderContext();
+}
+
+// ---------------- View 05: Multi-Theme Gallery & Personalization ----------------
+
+function renderThemeGallery() {
+  const grid = document.getElementById("themeGalleryGrid");
+  if (!grid) return;
+  grid.innerHTML = Object.values(window.RB_THEMES).map((th) => {
+    const active = th.id === STATE.themePreset ? "active" : "";
+    const sw = th.swatches.map((hex) => `<span class="theme-swatch" style="background:${hex}"></span>`).join("");
+    return `
+      <button type="button" class="theme-card ${active}" data-theme-id="${th.id}">
+        <div class="theme-swatches">${sw}</div>
+        <div class="theme-card-name">${esc(th.name[STATE.lang] || th.name["zh-CN"])}</div>
+        <div class="theme-card-desc">${esc(th.desc[STATE.lang] || th.desc["zh-CN"])}</div>
+      </button>`;
+  }).join("");
+}
+
+function syncCustomThemeInputs() {
+  const cfg = STATE.customTheme || {};
+  const computedAccent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#C94A22";
+  document.getElementById("setAccentColor").value = cfg.accent && /^#[0-9a-f]{6}$/i.test(cfg.accent) ? cfg.accent : (computedAccent.startsWith("#") ? computedAccent : "#C94A22");
+  document.getElementById("setAccentHex").textContent = cfg.accent ? cfg.accent.toUpperCase() : "Preset";
+  document.getElementById("setRadiusSelect").value = cfg.radius || "2px";
+  document.getElementById("setDensitySelect").value = cfg.density || "standard";
+  document.getElementById("setFontSizeSelect").value = String(cfg.font_size || 14);
+  document.getElementById("setMonoFontSelect").value = cfg.mono_font || "cascadia";
+  document.getElementById("setBgLightHex").value = cfg.bg_light || "";
+  document.getElementById("setBgDarkHex").value = cfg.bg_dark || "";
+}
+
+function syncPersonalizationInputs() {
+  const w = STATE.scoringWeights;
+  document.getElementById("wSpeed").value = w.speed;
+  document.getElementById("wCache").value = w.cache;
+  document.getElementById("wTool").value = w.tool;
+  document.getElementById("wConc").value = w.concurrency;
+  document.getElementById("wAudit").value = w.audit;
+  document.getElementById("wNeedle").value = w.needle;
+  updateWeightSumReadout();
+
+  const m = STATE.trafficMix;
+  document.getElementById("mixIn").value = m.fresh_in;
+  document.getElementById("mixOut").value = m.output;
+  document.getElementById("mixCW").value = m.cache_write;
+  document.getElementById("mixCR").value = m.cache_reusable;
+
+  document.getElementById("fxRmb").value = STATE.fxRates.RMB ?? 7.2;
+  document.getElementById("fxEur").value = STATE.fxRates.EUR ?? 0.92;
+  document.getElementById("fxJpy").value = STATE.fxRates.JPY ?? 155;
+  renderMethodHelpBox();
+}
+
+function updateWeightSumReadout() {
+  const sum = ["wSpeed", "wCache", "wTool", "wConc", "wAudit", "wNeedle"]
+    .reduce((acc, id) => acc + Math.max(0, Number(document.getElementById(id).value || 0)), 0);
+  document.getElementById("weightSumLabel").textContent = `Sum: ${sum} (auto-normalized → 100)`;
+}
+
+async function handleExportResult(res, mime = "text/plain;charset=utf-8") {
+  if (!res.ok) { showToast(res.error || "Export failed", true); return; }
+  if (res.path) {
+    showToast(t("toast_exported", { name: res.path }), false, res.path);
+  } else if (res.content != null) {
+    triggerBrowserDownload(res.filename || "relaybench_export.txt", res.content, mime);
+    showToast(t("toast_exported", { name: res.filename || "download" }));
+  }
 }
 
 // ---------------- Event Bindings ----------------
@@ -1146,79 +1387,63 @@ function bindEvents() {
     b.addEventListener("click", () => switchView(b.dataset.view));
   });
 
-  // 示波诊断切页（视图 02 & 04 共用）
   document.querySelectorAll(".itab").forEach((b) => {
     b.addEventListener("click", () => setInspectorTab(b.dataset.scope, b.dataset.tab));
   });
 
-  // 全局键盘快捷键
   document.addEventListener("keydown", (e) => {
     if (e.ctrlKey && !e.shiftKey && !e.altKey) {
       if (e.key === "Enter") {
-        if (isDrawerOpen()) {
-          e.preventDefault();
-          document.getElementById("profileForm").requestSubmit();
-        } else if (STATE.currentView === "blind" && !document.getElementById("runBlindBtn").disabled) {
-          e.preventDefault();
-          document.getElementById("runBlindBtn").click();
-        }
+        if (isDrawerOpen()) { e.preventDefault(); document.getElementById("profileForm").requestSubmit(); }
+        else if (STATE.currentView === "blind" && !document.getElementById("runBlindBtn").disabled) { e.preventDefault(); document.getElementById("runBlindBtn").click(); }
         return;
       }
       if (isDrawerOpen()) return;
-      if (e.key === "1") { e.preventDefault(); switchView("profiles"); }
-      else if (e.key === "2") { e.preventDefault(); switchView("bench"); }
-      else if (e.key === "3") { e.preventDefault(); switchView("blind"); }
-      else if (e.key === "4") { e.preventDefault(); switchView("history"); }
-    } else if (e.key === "Escape") {
-      if (isDrawerOpen()) requestCloseEditorDrawer();
+      const map = { "1": "profiles", "2": "bench", "3": "blind", "4": "history", "5": "settings" };
+      if (map[e.key]) { e.preventDefault(); switchView(map[e.key]); }
+    } else if (e.key === "Escape" && isDrawerOpen()) {
+      requestCloseEditorDrawer();
     }
   });
 
-  document.getElementById("toastCloseBtn").addEventListener("click", () => {
-    document.getElementById("toastBar").classList.add("hidden");
-  });
+  document.getElementById("toastCloseBtn").addEventListener("click", () => document.getElementById("toastBar").classList.add("hidden"));
+  document.getElementById("toastOpenDirBtn").addEventListener("click", async () => { if (STATE.lastExportPath) await callApi("open_path", STATE.lastExportPath); });
 
-  document.getElementById("toastOpenDirBtn").addEventListener("click", async () => {
-    if (STATE.lastExportPath) await api().open_path(STATE.lastExportPath);
-  });
-
-  document.getElementById("themeModeSelect").addEventListener("change", async (e) => {
-    const mode = e.target.value;
-    applyTheme(mode);
-    const res = await api().save_settings({ theme_mode: mode });
-    if (res.ok) STATE.settings = res.settings;
-  });
-
+  // Topbar: Proxy, Quick Theme, Mode, Language
   document.getElementById("proxyModeSelect").addEventListener("change", async (e) => {
     const mode = e.target.value;
     const isCustom = mode === "custom";
     document.getElementById("customProxyInput").classList.toggle("hidden", !isCustom);
     document.getElementById("saveProxyBtn").classList.toggle("hidden", !isCustom);
     if (!isCustom) {
-      const res = await api().save_settings({ proxy_mode: mode });
-      if (res.ok) {
-        STATE.settings = res.settings;
-        showToast(`网络模式已切换为：${PROXY_LABELS[mode]}`);
-        updateHeaderContext();
-      }
+      const res = await callApi("save_settings", { proxy_mode: mode });
+      if (res.ok) { STATE.settings = res.settings; updateHeaderContext(); }
     }
   });
 
   document.getElementById("saveProxyBtn").addEventListener("click", async () => {
     const custom = document.getElementById("customProxyInput").value.trim();
-    if (!/^(https?|socks5h?):\/\/\S+$/i.test(custom)) {
-      showToast("自定义代理格式无效，请以 http://、https:// 或 socks5:// 开头（例：http://127.0.0.1:7897）", true);
-      return;
-    }
-    const res = await api().save_settings({ proxy_mode: "custom", custom_proxy: custom });
-    if (res.ok) {
-      STATE.settings = res.settings;
-      showToast(`已应用自定义代理：${custom}`);
-      updateHeaderContext();
-    }
+    if (!/^(https?|socks5h?):\/\/\S+$/i.test(custom)) { showToast("Invalid proxy URL (http:// / https:// / socks5://)", true); return; }
+    const res = await callApi("save_settings", { proxy_mode: "custom", custom_proxy: custom });
+    if (res.ok) { STATE.settings = res.settings; showToast(`Proxy: ${custom}`); updateHeaderContext(); }
   });
 
-  // 视图 01：筛选 + 抽屉 + 表格委托
+  document.getElementById("themePresetQuickSelect").addEventListener("change", async (e) => {
+    STATE.themePreset = e.target.value;
+    delete STATE.customTheme.accent;
+    await persistThemeState();
+  });
+
+  document.getElementById("themeModeSelect").addEventListener("change", async (e) => {
+    STATE.themeMode = e.target.value;
+    await persistThemeState();
+  });
+
+  document.getElementById("langToggleBtn").addEventListener("click", () => {
+    switchLanguage(STATE.lang === "zh-CN" ? "en" : "zh-CN");
+  });
+
+  // View 01: Filters, Tags, Import/Export, Drawer
   document.querySelectorAll("#profileFilterPills .pill-btn").forEach((b) => {
     b.addEventListener("click", () => {
       STATE.profileFilter = b.dataset.filter;
@@ -1231,19 +1456,49 @@ function bindEvents() {
     });
   });
 
-  document.getElementById("newProfileBtn").addEventListener("click", () => {
-    resetProfileForm();
-    openEditorDrawer("new");
+  document.getElementById("profileTagFilterBar").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-tag]");
+    if (!btn) return;
+    STATE.profileTagFilter = btn.dataset.tag;
+    renderProfiles();
   });
+
+  document.getElementById("exportProfilesBtn").addEventListener("click", async () => {
+    const res = await callApi("export_profiles_json");
+    await handleExportResult(res, "application/json;charset=utf-8");
+  });
+
+  document.getElementById("importProfilesBtn").addEventListener("click", () => {
+    document.getElementById("importProfilesFileInput").click();
+  });
+
+  document.getElementById("importProfilesFileInput").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    e.target.value = "";
+    const res = await callApi("import_profiles_json", text);
+    if (res.ok) {
+      STATE.profiles = res.profiles;
+      renderProfiles();
+      showToast(t("toast_imported_profiles", { n: res.imported }));
+    } else {
+      showToast(res.error, true);
+    }
+  });
+
+  document.getElementById("newProfileBtn").addEventListener("click", () => { resetProfileForm(); openEditorDrawer("new"); });
   document.getElementById("closeEditorBtn").addEventListener("click", requestCloseEditorDrawer);
   document.getElementById("cancelEditBtn").addEventListener("click", requestCloseEditorDrawer);
   document.getElementById("editorBackdrop").addEventListener("click", requestCloseEditorDrawer);
+  document.getElementById("pfProviderPreset").addEventListener("change", (e) => applyProviderPreset(e.target.value));
+  document.getElementById("pfAllowEmptyKey").addEventListener("change", toggleAllowEmptyKeyUI);
 
   document.getElementById("toggleKeyVisBtn").addEventListener("click", (e) => {
     const inp = document.getElementById("pfApiKey");
     const showing = inp.type === "text";
     inp.type = showing ? "password" : "text";
-    e.target.textContent = showing ? "显示" : "隐藏";
+    e.target.textContent = showing ? t("btn_show") : t("btn_hide");
   });
 
   document.getElementById("profilesTableBody").addEventListener("click", (e) => {
@@ -1254,88 +1509,87 @@ function bindEvents() {
     else if (btn.dataset.action === "clone") loadProfileIntoForm(id, true);
     else if (btn.dataset.action === "delete") {
       armDeleteButton(btn, async () => {
-        const res = await api().delete_profile(id);
-        if (res.ok) {
-          STATE.profiles = res.profiles;
-          renderProfiles();
-          showToast("站点已删除");
-        }
+        const res = await callApi("delete_profile", id);
+        if (res.ok) { STATE.profiles = res.profiles; renderProfiles(); showToast(t("toast_deleted_profile")); }
       });
     }
   });
 
   document.getElementById("fetchModelsBtn").addEventListener("click", async () => {
     const hint = document.getElementById("fetchModelsHint");
-    hint.textContent = "正在拉取 /v1/models ...";
-    const res = await api().fetch_profile_models({
+    hint.textContent = "Fetching /v1/models ...";
+    const res = await callApi("fetch_profile_models", {
       id: document.getElementById("pfId").value || STATE.cloneFromId || null,
       protocol: document.getElementById("pfProtocol").value,
       base_url: document.getElementById("pfBaseUrl").value,
       api_key: document.getElementById("pfApiKey").value,
+      allow_empty_key: document.getElementById("pfAllowEmptyKey").checked,
+      custom_headers: document.getElementById("pfCustomHeaders").value.trim() || "{}",
     });
     if (res.ok) {
-      const dl = document.getElementById("fetchedModelsList");
-      dl.innerHTML = res.models.map((m) => `<option value="${esc(m)}"></option>`).join("");
-      hint.textContent = `已拉取 ${res.models.length} 个可用模型，点输入框下拉选择`;
-      showToast(`成功拉取 ${res.models.length} 个模型`);
+      document.getElementById("fetchedModelsList").innerHTML = res.models.map((m) => `<option value="${esc(m)}"></option>`).join("");
+      hint.textContent = `${res.models.length} models fetched`;
     } else {
-      hint.textContent = `拉取失败：${res.error}`;
+      hint.textContent = res.error;
       showToast(res.error, true);
     }
   });
 
   document.getElementById("profileForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const res = await api().save_profile({
+    const res = await callApi("save_profile", {
       id: document.getElementById("pfId").value ? Number(document.getElementById("pfId").value) : null,
       clone_from_id: STATE.cloneFromId,
       name: document.getElementById("pfName").value,
       protocol: document.getElementById("pfProtocol").value,
       currency: document.getElementById("pfCurrency").value,
       base_url: document.getElementById("pfBaseUrl").value,
+      allow_empty_key: document.getElementById("pfAllowEmptyKey").checked,
       api_key: document.getElementById("pfApiKey").value,
       model: document.getElementById("pfModel").value,
+      tags: document.getElementById("pfTags").value,
       price_in: document.getElementById("pfPriceIn").value || 0,
       price_out: document.getElementById("pfPriceOut").value || 0,
       price_cache_read: document.getElementById("pfPriceCR").value || 0,
       price_cache_write: document.getElementById("pfPriceCW").value || 0,
+      timeout_override: document.getElementById("pfTimeoutOverride").value || 0,
+      custom_headers: document.getElementById("pfCustomHeaders").value.trim() || "{}",
       notes: document.getElementById("pfNotes").value,
     });
     if (res.ok) {
       STATE.profiles = res.profiles;
       forceCloseEditorDrawer();
       renderProfiles();
-      showToast("站点已通过 DPAPI 加密保存");
+      showToast(t("toast_saved_profile"));
     } else {
       showToast(res.error, true);
     }
   });
 
-  // 视图 02：预设、配置托盘、主从行点击、启动与中止
-  document.querySelectorAll(".preset-btn").forEach((b) => {
-    b.addEventListener("click", () => applyPreset(b.dataset.preset));
-  });
-
+  // View 02: Presets, Tag Select, Run & Export
+  document.querySelectorAll(".preset-btn").forEach((b) => b.addEventListener("click", () => applyPreset(b.dataset.preset)));
   document.getElementById("toggleConfigBtn").addEventListener("click", () => toggleConfigTray());
-
-  document.getElementById("toggleMethodHelpBtn").addEventListener("click", () => {
-    document.getElementById("methodHelpBox").classList.toggle("hidden");
-  });
-
+  document.getElementById("toggleMethodHelpBtn").addEventListener("click", () => document.getElementById("methodHelpBox").classList.toggle("hidden"));
   document.getElementById("toggleModulesBtn").addEventListener("click", (e) => {
     const panel = document.getElementById("moduleChecksPanel");
     const compact = document.getElementById("modulesCompactSummary");
     const hidden = panel.classList.toggle("hidden");
     compact.classList.toggle("hidden", !hidden);
-    e.target.textContent = hidden ? "展开微调" : "收起微调";
+    e.target.textContent = hidden ? t("btn_expand_mod") : t("btn_collapse_mod");
   });
+  document.getElementById("moduleChecksPanel").addEventListener("change", () => { setPresetActive("custom"); updateBenchCostPreview(); });
+  document.getElementById("benchProfileList").addEventListener("change", updateBenchCostPreview);
 
-  document.getElementById("moduleChecksPanel").addEventListener("change", () => {
-    setPresetActive("custom");
+  document.getElementById("benchTagSelectBar").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-bench-tag]");
+    if (!btn) return;
+    const tag = btn.dataset.benchTag;
+    document.querySelectorAll(".bench-prof-chk").forEach((c) => {
+      const tags = (c.dataset.tags || "").split(",").map((x) => x.trim());
+      if (tags.includes(tag) && c.dataset.placeholder === "0") c.checked = true;
+    });
     updateBenchCostPreview();
   });
-
-  document.getElementById("benchProfileList").addEventListener("change", updateBenchCostPreview);
 
   document.getElementById("selectAllProfilesBtn").addEventListener("click", () => {
     const readyChks = [...document.querySelectorAll('.bench-prof-chk[data-placeholder="0"]')];
@@ -1347,30 +1601,24 @@ function bindEvents() {
 
   document.getElementById("benchResultsBody").addEventListener("click", (e) => {
     const tr = e.target.closest("tr[data-run-id]");
-    if (!tr) return;
-    selectBenchRun(Number(tr.dataset.runId), true);
+    if (tr) selectBenchRun(Number(tr.dataset.runId), true);
   });
 
   document.getElementById("startBenchBtn").addEventListener("click", async () => {
     const btn = document.getElementById("startBenchBtn");
     const ids = [...document.querySelectorAll(".bench-prof-chk:checked")].map((c) => Number(c.value));
     if (!ids.length) return;
-
     if (btn.dataset.needConfirm === "1" && btn.dataset.armed !== "1") {
       btn.dataset.armed = "1";
       btn.classList.add("confirming");
       const ph = Number(btn.dataset.phCount || 0);
-      btn.textContent = ph > 0 ? `仍要含 ${ph} 个占位站运行?` : `确认实耗约 ¥${btn.dataset.estRmb}?`;
+      btn.textContent = ph > 0 ? t("confirm_ph_run", { ph }) : t("confirm_high_cost", { cost: btn.dataset.estDisp });
       btn._armTimer = setTimeout(resetBenchConfirmState, 4000);
       return;
     }
     resetBenchConfirmState();
-
-    const res = await api().start_benchmark(ids, readBenchOptions());
-    if (!res.ok) {
-      showToast(res.error, true);
-      return;
-    }
+    const res = await callApi("start_benchmark", ids, readBenchOptions());
+    if (!res.ok) { showToast(res.error, true); return; }
     STATE.renderedLogCount = 0;
     STATE.renderedResultCount = 0;
     STATE.benchResults = [];
@@ -1380,108 +1628,106 @@ function bindEvents() {
     document.getElementById("stopBenchBtn").classList.remove("hidden");
     toggleConfigTray(true);
     setInspectorTab("bench", "logs");
-    document.getElementById("benchResultsBody").innerHTML = `<tr><td colspan="5" class="empty-cell">体检运行中，完成首个站点即实时渲染胜负矩阵...</td></tr>`;
+    document.getElementById("benchResultsBody").innerHTML = `<tr><td colspan="5" class="empty-cell">${esc(t("bench_running_hint"))}</td></tr>`;
     STATE.benchPollTimer = setInterval(pollBenchmark, 450);
   });
 
-  document.getElementById("stopBenchBtn").addEventListener("click", async () => {
-    await api().stop_benchmark();
-    showToast("已发送中止信号，当前请求完成后立即停止");
-  });
+  document.getElementById("stopBenchBtn").addEventListener("click", async () => { await callApi("stop_benchmark"); });
 
   document.getElementById("exportCurrentBtn").addEventListener("click", async () => {
     if (!STATE.currentBatchRunIds.length) return;
-    const res = await api().export_markdown(STATE.currentBatchRunIds);
-    if (res.ok) showToast(`已导出 Markdown 报告：${res.path}`, false, res.path);
-    else showToast(res.error, true);
+    const fmt = document.getElementById("benchExportFmt").value;
+    const res = await callApi("export_runs", STATE.currentBatchRunIds, fmt, STATE.lang);
+    await handleExportResult(res);
   });
 
-  // 视图 03：盲测竞技场
-  document.getElementById("blindPresetSelect").addEventListener("change", (e) => {
-    if (e.target.value === "custom") {
-      document.getElementById("blindPromptInput").value = "";
+  // View 03: Blind Arena & Custom Prompt CRUD
+  document.getElementById("blindPresetSelect").addEventListener("change", syncBlindPromptSelection);
+
+  document.getElementById("saveCustomPromptBtn").addEventListener("click", async () => {
+    const titleInp = document.getElementById("customPromptTitleInput");
+    const promptText = document.getElementById("blindPromptInput").value.trim();
+    if (!promptText) { showToast("Prompt text is empty", true); return; }
+    if (titleInp.classList.contains("hidden")) {
+      titleInp.classList.remove("hidden");
+      titleInp.value = "";
+      titleInp.focus();
       return;
     }
-    const p = STATE.blindPrompts[Number(e.target.value)];
-    if (p) document.getElementById("blindPromptInput").value = p.prompt;
+    const title = titleInp.value.trim() || promptText.slice(0, 28);
+    const res = await callApi("save_custom_prompt", { title, prompt: promptText });
+    if (res.ok) {
+      STATE.customPrompts = res.custom_prompts || [];
+      titleInp.classList.add("hidden");
+      renderBlindPrompts();
+      document.getElementById("blindPresetSelect").value = `c:${res.prompt.id}`;
+      syncBlindPromptSelection();
+      showToast(t("toast_prompt_saved"));
+    } else {
+      showToast(res.error, true);
+    }
+  });
+
+  document.getElementById("delCustomPromptBtn").addEventListener("click", async () => {
+    const val = document.getElementById("blindPresetSelect").value;
+    if (!val.startsWith("c:")) return;
+    const id = Number(val.slice(2));
+    const res = await callApi("delete_custom_prompt", id);
+    if (res.ok) {
+      STATE.customPrompts = res.custom_prompts || [];
+      renderBlindPrompts();
+      showToast(t("toast_prompt_deleted"));
+    }
   });
 
   document.getElementById("runBlindBtn").addEventListener("click", async () => {
     const leftId = Number(document.getElementById("blindLeftSelect").value || 0);
     const rightId = Number(document.getElementById("blindRightSelect").value || 0);
-    if (leftId === rightId) {
-      showToast("左右候选站点不能相同，请选择两个不同站点对比", true);
-      return;
-    }
+    if (leftId === rightId) { showToast("Station A and Station B must be different", true); return; }
     const sel = document.getElementById("blindPresetSelect");
-    const promptTitle = sel.options[sel.selectedIndex]?.textContent || "自定义题目";
+    const promptTitle = sel.options[sel.selectedIndex]?.textContent || "Custom";
     const promptText = document.getElementById("blindPromptInput").value.trim();
-    const blindMode = document.getElementById("blindMaskCheck").checked;
-    const res = await api().start_blind_test({
-      left_id: leftId,
-      right_id: rightId,
-      prompt_title: promptTitle,
-      prompt_text: promptText,
-      blind_mode: blindMode,
+    const res = await callApi("start_blind_test", {
+      left_id: leftId, right_id: rightId, prompt_title: promptTitle, prompt_text: promptText,
+      blind_mode: document.getElementById("blindMaskCheck").checked,
     });
-    if (!res.ok) {
-      showToast(res.error, true);
-      return;
-    }
+    if (!res.ok) { showToast(res.error, true); return; }
     document.getElementById("runBlindBtn").disabled = true;
     document.getElementById("stopBlindBtn").classList.remove("hidden");
     document.getElementById("blindDiffStrip").classList.add("hidden");
     document.querySelectorAll(".blind-col").forEach((c) => c.classList.remove("winner-col"));
-    document.getElementById("blindAOutput").innerHTML = `<p class="muted">正在并行请求候选 A...</p>`;
-    document.getElementById("blindBOutput").innerHTML = `<p class="muted">正在并行请求候选 B...</p>`;
+    document.getElementById("blindAOutput").innerHTML = `<p class="muted">Running A...</p>`;
+    document.getElementById("blindBOutput").innerHTML = `<p class="muted">Running B...</p>`;
     STATE.blindPollTimer = setInterval(pollBlind, 500);
   });
 
-  document.getElementById("stopBlindBtn").addEventListener("click", async () => {
-    await api().stop_blind_test();
-  });
-
-  document.getElementById("revealBlindBtn").addEventListener("click", () => {
-    STATE.revealedBlind = true;
-    renderBlindResult();
-  });
+  document.getElementById("stopBlindBtn").addEventListener("click", async () => { await callApi("stop_blind_test"); });
+  document.getElementById("revealBlindBtn").addEventListener("click", () => { STATE.revealedBlind = true; renderBlindResult(); });
 
   document.querySelectorAll(".vote-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!STATE.activeBlind || STATE.activeBlind.winner) return;
       const side = btn.dataset.side;
-      const winnerName = side === "tie"
-        ? "平局"
-        : (side === "left" ? STATE.activeBlind.left_name : STATE.activeBlind.right_name);
+      const winnerName = side === "tie" ? t("blind_tie") : (side === "left" ? STATE.activeBlind.left_name : STATE.activeBlind.right_name);
       STATE.activeBlind.winner = winnerName;
       STATE.revealedBlind = true;
       renderBlindResult();
-      const res = await api().vote_blind_winner(STATE.activeBlind.id, winnerName);
-      if (res.ok) {
-        STATE.blindHistory = res.blind_history || [];
-        renderBlindHistory();
-      }
-      showToast(winnerName === "平局" ? "已揭晓并记录为平局" : `已揭晓并记录胜出方：${winnerName}`);
+      const res = await callApi("vote_blind_winner", STATE.activeBlind.id, winnerName);
+      if (res.ok) { STATE.blindHistory = res.blind_history || []; renderBlindHistory(); }
     });
   });
 
-  // 视图 04：筛选、排序、主从行点击、删除与导出
+  // View 04: History Filter, Sort, Master-Detail & Multi-Format Export
   async function runHistoryFilter() {
     const q = document.getElementById("historyFilterInput").value.trim();
     STATE.historyFilter = q;
     document.getElementById("clearHistoryFilterBtn").classList.toggle("hidden", !q);
-    STATE.runs = await api().list_runs(q);
+    STATE.runs = await callApi("list_runs", q);
     renderHistory();
   }
-
   document.getElementById("refreshHistoryBtn").addEventListener("click", runHistoryFilter);
-  document.getElementById("historyFilterInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") runHistoryFilter();
-  });
-  document.getElementById("clearHistoryFilterBtn").addEventListener("click", () => {
-    document.getElementById("historyFilterInput").value = "";
-    runHistoryFilter();
-  });
+  document.getElementById("historyFilterInput").addEventListener("keydown", (e) => { if (e.key === "Enter") runHistoryFilter(); });
+  document.getElementById("clearHistoryFilterBtn").addEventListener("click", () => { document.getElementById("historyFilterInput").value = ""; runHistoryFilter(); });
 
   document.querySelectorAll("#view-history th .sort-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1496,29 +1742,18 @@ function bindEvents() {
     document.querySelectorAll(".hist-chk").forEach((c) => { c.checked = e.target.checked; });
     updateHistoryExportButton();
   });
-
-  document.getElementById("historyTableBody").addEventListener("change", (e) => {
-    if (e.target.classList.contains("hist-chk")) updateHistoryExportButton();
-  });
+  document.getElementById("historyTableBody").addEventListener("change", (e) => { if (e.target.classList.contains("hist-chk")) updateHistoryExportButton(); });
 
   document.getElementById("historyTableBody").addEventListener("click", (e) => {
     if (e.target.closest("input[type='checkbox']")) return;
     const btn = e.target.closest("button[data-action]");
     if (btn) {
-      if (btn.dataset.action === "clear-filter") {
-        document.getElementById("historyFilterInput").value = "";
-        runHistoryFilter();
-        return;
-      }
+      if (btn.dataset.action === "clear-filter") { document.getElementById("historyFilterInput").value = ""; runHistoryFilter(); return; }
       const id = Number(btn.dataset.id);
       if (btn.dataset.action === "delete") {
         armDeleteButton(btn, async () => {
-          const res = await api().delete_run(id);
-          if (res.ok) {
-            STATE.runs = await api().list_runs(STATE.historyFilter);
-            renderHistory();
-            showToast("历史记录已删除");
-          }
+          const res = await callApi("delete_run", id);
+          if (res.ok) { STATE.runs = await callApi("list_runs", STATE.historyFilter); renderHistory(); }
         });
       }
       return;
@@ -1530,26 +1765,188 @@ function bindEvents() {
   document.getElementById("exportSelectedHistoryBtn").addEventListener("click", async () => {
     const ids = [...document.querySelectorAll(".hist-chk:checked")].map((c) => Number(c.value));
     if (!ids.length) return;
-    const res = await api().export_markdown(ids);
-    if (res.ok) showToast(`已导出 Markdown 报告：${res.path}`, false, res.path);
-    else showToast(res.error, true);
+    const fmt = document.getElementById("historyExportFmt").value;
+    const res = await callApi("export_runs", ids, fmt, STATE.lang);
+    await handleExportResult(res);
+  });
+
+  // View 05: Theme Gallery, Custom Theme Engine, Workload & FX
+  document.getElementById("themeGalleryGrid").addEventListener("click", async (e) => {
+    const card = e.target.closest("button[data-theme-id]");
+    if (!card) return;
+    STATE.themePreset = card.dataset.themeId;
+    delete STATE.customTheme.accent;
+    await persistThemeState();
+    showToast(t("toast_theme_saved"));
+  });
+
+  document.getElementById("setAccentColor").addEventListener("input", (e) => {
+    STATE.customTheme.accent = e.target.value;
+    applyCurrentTheme();
+  });
+  document.getElementById("setAccentColor").addEventListener("change", () => persistThemeState());
+
+  document.getElementById("resetAccentBtn").addEventListener("click", async () => {
+    delete STATE.customTheme.accent;
+    delete STATE.customTheme.bg_light;
+    delete STATE.customTheme.bg_dark;
+    await persistThemeState();
+    showToast(t("toast_theme_saved"));
+  });
+
+  ["setRadiusSelect", "setDensitySelect", "setFontSizeSelect", "setMonoFontSelect"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", async () => {
+      STATE.customTheme.radius = document.getElementById("setRadiusSelect").value;
+      STATE.customTheme.density = document.getElementById("setDensitySelect").value;
+      STATE.customTheme.font_size = Number(document.getElementById("setFontSizeSelect").value);
+      STATE.customTheme.mono_font = document.getElementById("setMonoFontSelect").value;
+      await persistThemeState();
+    });
+  });
+
+  ["setBgLightHex", "setBgDarkHex"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", async () => {
+      const l = document.getElementById("setBgLightHex").value.trim();
+      const d = document.getElementById("setBgDarkHex").value.trim();
+      if (l) STATE.customTheme.bg_light = l; else delete STATE.customTheme.bg_light;
+      if (d) STATE.customTheme.bg_dark = d; else delete STATE.customTheme.bg_dark;
+      await persistThemeState();
+    });
+  });
+
+  document.getElementById("exportThemeBtn").addEventListener("click", () => {
+    const payload = {
+      schema: "relaybench.theme.v1",
+      theme_preset: STATE.themePreset,
+      theme_mode: STATE.themeMode,
+      custom_theme: STATE.customTheme,
+    };
+    triggerBrowserDownload(`relaybench_theme_${STATE.themePreset}.json`, JSON.stringify(payload, null, 2), "application/json");
+    showToast(t("toast_exported", { name: `relaybench_theme_${STATE.themePreset}.json` }));
+  });
+
+  document.getElementById("importThemeBtn").addEventListener("click", () => document.getElementById("importThemeFileInput").click());
+  document.getElementById("importThemeFileInput").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const obj = JSON.parse(await file.text());
+      e.target.value = "";
+      if (obj.theme_preset && window.RB_THEMES[obj.theme_preset]) STATE.themePreset = obj.theme_preset;
+      if (["auto", "light", "dark"].includes(obj.theme_mode)) STATE.themeMode = obj.theme_mode;
+      if (obj.custom_theme && typeof obj.custom_theme === "object") STATE.customTheme = obj.custom_theme;
+      await persistThemeState();
+      showToast(t("toast_theme_saved"));
+    } catch (err) {
+      showToast(`Invalid Theme JSON: ${err}`, true);
+    }
+  });
+
+  document.getElementById("setWorkloadSelect").addEventListener("change", (e) => {
+    const wl = e.target.value;
+    STATE.workloadPreset = wl;
+    const preset = window.RB_WORKLOAD_PRESETS[wl];
+    if (preset) {
+      STATE.scoringWeights = Object.assign({}, preset.weights);
+      STATE.trafficMix = Object.assign({}, preset.traffic_mix);
+      syncPersonalizationInputs();
+    }
+  });
+
+  document.querySelectorAll(".weight-inp, .mix-inp").forEach((el) => {
+    el.addEventListener("input", () => {
+      STATE.workloadPreset = "custom";
+      document.getElementById("setWorkloadSelect").value = "custom";
+      updateWeightSumReadout();
+    });
+  });
+
+  document.getElementById("savePersonalBtn").addEventListener("click", async () => {
+    STATE.displayCurrency = document.getElementById("setDisplayCurrency").value;
+    STATE.fxRates = {
+      USD: 1.0,
+      RMB: Math.max(0.01, Number(document.getElementById("fxRmb").value || 7.2)),
+      EUR: Math.max(0.01, Number(document.getElementById("fxEur").value || 0.92)),
+      JPY: Math.max(0.1, Number(document.getElementById("fxJpy").value || 155)),
+    };
+    STATE.scoringWeights = {
+      speed: Math.max(0, Number(document.getElementById("wSpeed").value || 0)),
+      cache: Math.max(0, Number(document.getElementById("wCache").value || 0)),
+      tool: Math.max(0, Number(document.getElementById("wTool").value || 0)),
+      concurrency: Math.max(0, Number(document.getElementById("wConc").value || 0)),
+      audit: Math.max(0, Number(document.getElementById("wAudit").value || 0)),
+      needle: Math.max(0, Number(document.getElementById("wNeedle").value || 0)),
+    };
+    STATE.trafficMix = {
+      fresh_in: Math.max(0, Number(document.getElementById("mixIn").value || 0)),
+      output: Math.max(0, Number(document.getElementById("mixOut").value || 0)),
+      cache_write: Math.max(0, Number(document.getElementById("mixCW").value || 0)),
+      cache_reusable: Math.max(0, Number(document.getElementById("mixCR").value || 0)),
+    };
+    const timeoutSec = Math.max(15, Math.min(600, Number(document.getElementById("setGlobalTimeout").value || 90)));
+    const res = await callApi("save_settings", {
+      display_currency: STATE.displayCurrency,
+      fx_rates_json: JSON.stringify(STATE.fxRates),
+      workload_preset: STATE.workloadPreset,
+      scoring_weights_json: JSON.stringify(STATE.scoringWeights),
+      traffic_mix_json: JSON.stringify(STATE.trafficMix),
+      timeout_sec: String(timeoutSec),
+    });
+    if (res.ok) {
+      STATE.settings = res.settings;
+      renderMethodHelpBox();
+      updateBenchCostPreview();
+      renderBenchResults(STATE.benchResults);
+      renderHistory();
+      updateHeaderContext();
+      showToast(t("toast_personal_saved"));
+    }
+  });
+
+  document.getElementById("resetPersonalBtn").addEventListener("click", () => {
+    STATE.workloadPreset = "coding_agent";
+    STATE.displayCurrency = "RMB";
+    STATE.fxRates = { USD: 1.0, RMB: 7.2, EUR: 0.92, JPY: 155.0 };
+    STATE.scoringWeights = Object.assign({}, window.RB_WORKLOAD_PRESETS.coding_agent.weights);
+    STATE.trafficMix = Object.assign({}, window.RB_WORKLOAD_PRESETS.coding_agent.traffic_mix);
+    document.getElementById("setWorkloadSelect").value = "coding_agent";
+    document.getElementById("setDisplayCurrency").value = "RMB";
+    document.getElementById("setGlobalTimeout").value = 90;
+    syncPersonalizationInputs();
+    document.getElementById("savePersonalBtn").click();
   });
 }
 
+let _eventsBound = false;
+let _booted = false;
 async function initApp() {
-  bindEvents();
-  const data = await api().get_bootstrap();
+  if (_booted) return;
+  if (!_eventsBound) {
+    _eventsBound = true;
+    bindEvents();
+  }
+  const data = await callApi("get_bootstrap");
+  _booted = true;
+  STATE.runtimeMode = data.runtime_mode || (window.pywebview ? "desktop" : "web");
   STATE.settings = data.settings || {};
   STATE.profiles = data.profiles || [];
   STATE.runs = data.runs || [];
-  STATE.blindPrompts = data.blind_prompts || [];
+  STATE.blindPromptsByLang = data.blind_prompts_by_lang || { "zh-CN": data.blind_prompts || [], en: data.blind_prompts || [] };
+  STATE.customPrompts = data.custom_prompts || [];
   STATE.blindHistory = data.blind_history || [];
-  renderSettings();
-  renderProfiles();
-  renderBlindPrompts();
-  renderBlindHistory();
-  renderHistory();
+
+  renderSettingsState();
+  const initLang = detectInitialLang(STATE.settings.language);
+  applyLanguageUI(initLang);
   applyPreset("quick");
 }
 
-window.addEventListener("pywebviewready", initApp);
+window.addEventListener("pywebviewready", () => {
+  initApp().catch((err) => showToast(`Bootstrap failed: ${err}`, true));
+});
+window.addEventListener("DOMContentLoaded", () => {
+  const isHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
+  if (isHttp || (window.pywebview && window.pywebview.api)) {
+    initApp().catch((err) => showToast(`Bootstrap failed: ${err}`, true));
+  }
+});

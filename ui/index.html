@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="auto">
+<html lang="zh-CN" data-theme="auto" data-theme-preset="claude-braun">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,91 +8,96 @@
 </head>
 <body>
   <div class="shell">
-    <!-- 左侧 56px 包豪斯极黑编号轨（释放 +158px 横向工作宽度） -->
-    <aside class="rail" aria-label="主导航">
-      <div class="rail-brand" title="RelayBench · 本地 API 中转站体检与审计仪">
+    <!-- 左侧 56px 包豪斯极黑编号轨（01–05） -->
+    <aside class="rail" aria-label="Main Navigation">
+      <div class="rail-brand" title="RelayBench · Local LLM API Benchmark & Audit Instrument">
         <svg class="rail-logo" viewBox="0 0 256 256" width="28" height="28" aria-hidden="true">
           <rect x="0" y="0" width="256" height="256" rx="34" fill="#1E1D1B"/>
-          <rect x="40" y="40" width="176" height="12" fill="#C94A22"/>
+          <rect x="40" y="40" width="176" height="12" fill="var(--accent)"/>
           <rect x="40" y="200" width="176" height="8" fill="#F5F3EE"/>
           <rect x="48" y="144" width="40" height="46" fill="#7D786E"/>
           <rect x="108" y="76" width="40" height="114" fill="#F5F3EE"/>
-          <rect x="168" y="106" width="40" height="84" fill="#C94A22"/>
-          <rect x="168" y="76" width="40" height="14" fill="#E26D47"/>
+          <rect x="168" y="106" width="40" height="84" fill="var(--accent)"/>
+          <rect x="168" y="76" width="40" height="14" fill="var(--accent-hover)"/>
         </svg>
         <span class="rail-mark mono">RB</span>
       </div>
 
-      <nav class="rail-nav" id="mainNav" aria-label="功能视图">
-        <button type="button" class="nav-item active" data-view="profiles" aria-current="page"
-                aria-label="01 站点与模型库 (Ctrl+1)" data-tooltip="01 站点与模型库 · Ctrl+1">
+      <nav class="rail-nav" id="mainNav" aria-label="Views">
+        <button type="button" class="nav-item active" data-view="profiles" aria-current="page" data-i18n-tooltip="nav_profiles_tip">
           <span class="nav-num mono">01</span>
-          <span class="nav-short">站点</span>
+          <span class="nav-short" data-i18n="nav_profiles_short">站点</span>
         </button>
-        <button type="button" class="nav-item" data-view="bench"
-                aria-label="02 全面体检台 (Ctrl+2)" data-tooltip="02 全面体检台 · Ctrl+2">
+        <button type="button" class="nav-item" data-view="bench" data-i18n-tooltip="nav_bench_tip">
           <span class="nav-num mono">02</span>
-          <span class="nav-short">体检</span>
+          <span class="nav-short" data-i18n="nav_bench_short">体检</span>
         </button>
-        <button type="button" class="nav-item" data-view="blind"
-                aria-label="03 左右分屏盲测 (Ctrl+3)" data-tooltip="03 左右分屏盲测 · Ctrl+3">
+        <button type="button" class="nav-item" data-view="blind" data-i18n-tooltip="nav_blind_tip">
           <span class="nav-num mono">03</span>
-          <span class="nav-short">盲测</span>
+          <span class="nav-short" data-i18n="nav_blind_short">盲测</span>
         </button>
-        <button type="button" class="nav-item" data-view="history"
-                aria-label="04 历史与报表 (Ctrl+4)" data-tooltip="04 历史与报表 · Ctrl+4">
+        <button type="button" class="nav-item" data-view="history" data-i18n-tooltip="nav_history_tip">
           <span class="nav-num mono">04</span>
-          <span class="nav-short">历史</span>
+          <span class="nav-short" data-i18n="nav_history_short">历史</span>
+        </button>
+        <button type="button" class="nav-item" data-view="settings" data-i18n-tooltip="nav_settings_tip">
+          <span class="nav-num mono">05</span>
+          <span class="nav-short" data-i18n="nav_settings_short">设置</span>
         </button>
       </nav>
 
       <div class="rail-foot">
-        <div class="rail-badge mono" id="dbPathLabel" title="Windows DPAPI 本机密钥加密 · SQLite">
+        <div class="rail-badge mono" id="dbPathLabel" title="Local Vault · SQLite">
           <span class="rail-dot" aria-hidden="true"></span>
-          <span>KEY</span>
+          <span id="railRuntimeTag">KEY</span>
         </div>
       </div>
     </aside>
 
     <!-- 右侧主工作区 -->
     <main class="main-col">
-      <!-- 极薄编辑风顶栏：品牌衬线字标 + 当前视图标题 + 代理与主题 -->
+      <!-- 极薄编辑风顶栏 -->
       <header class="topbar">
         <div class="topbar-left">
           <span class="brand-wordmark">RelayBench</span>
           <span class="topbar-sep" aria-hidden="true">/</span>
-          <h1 class="page-headline" id="pageHeadline">站点与模型库</h1>
-          <span class="headline-pill mono" id="pageContextPill">载入中...</span>
+          <h1 class="page-headline" id="pageHeadline" data-i18n="view_profiles">站点与模型库</h1>
+          <span class="headline-pill mono" id="pageContextPill">...</span>
         </div>
 
         <div class="topbar-controls">
           <div class="control-group">
-            <label for="proxyModeSelect" class="ctrl-label">网络</label>
+            <label for="proxyModeSelect" class="ctrl-label" data-i18n="ctrl_proxy">网络</label>
             <select id="proxyModeSelect" class="select-compact">
-              <option value="system">系统代理</option>
-              <option value="direct">强制直连</option>
-              <option value="custom">自定义代理</option>
+              <option value="system" data-i18n="proxy_system">系统代理</option>
+              <option value="direct" data-i18n="proxy_direct">强制直连</option>
+              <option value="custom" data-i18n="proxy_custom">自定义代理</option>
             </select>
-            <input
-              id="customProxyInput"
-              aria-label="自定义代理地址"
-              class="input-compact mono hidden"
-              type="text"
-              placeholder="http://127.0.0.1:7897"
-            />
-            <button type="button" id="saveProxyBtn" class="btn-ghost-sm hidden">应用</button>
+            <input id="customProxyInput" aria-label="Custom Proxy" class="input-compact mono hidden" type="text" placeholder="http://127.0.0.1:7897" />
+            <button type="button" id="saveProxyBtn" class="btn-ghost-sm hidden" data-i18n="btn_apply">应用</button>
           </div>
 
           <span class="ctrl-divider" aria-hidden="true"></span>
 
           <div class="control-group">
-            <label for="themeModeSelect" class="ctrl-label">主题</label>
-            <select id="themeModeSelect" class="select-compact">
-              <option value="auto">跟随系统</option>
-              <option value="light">浅暖纸白</option>
-              <option value="dark">深炭夜间</option>
+            <label for="themePresetQuickSelect" class="ctrl-label" data-i18n="ctrl_theme">主题</label>
+            <select id="themePresetQuickSelect" class="select-compact" aria-label="Theme Preset">
+              <option value="claude-braun">Claude × Braun</option>
+              <option value="editorial-forest">Editorial Forest</option>
+              <option value="obsidian-terminal">Obsidian Terminal</option>
+              <option value="bauhaus-red">Bauhaus Vermilion</option>
+              <option value="nordic-slate">Nordic Slate</option>
+            </select>
+            <select id="themeModeSelect" class="select-compact" aria-label="Light or Dark Mode">
+              <option value="auto" data-i18n="mode_auto">跟随系统</option>
+              <option value="light" data-i18n="mode_light">浅色模式</option>
+              <option value="dark" data-i18n="mode_dark">深色模式</option>
             </select>
           </div>
+
+          <span class="ctrl-divider" aria-hidden="true"></span>
+
+          <button type="button" id="langToggleBtn" class="btn-lang-toggle mono" title="Switch Language (简体中文 / English)">EN</button>
         </div>
       </header>
 
@@ -100,38 +105,45 @@
       <div class="toast hidden" id="toastBar" role="status" aria-live="polite">
         <span id="toastText"></span>
         <div class="toast-actions">
-          <button type="button" id="toastOpenDirBtn" class="btn-ghost-sm hidden">打开所在目录</button>
-          <button type="button" id="toastCloseBtn" class="btn-ghost-sm" aria-label="关闭提示">关闭</button>
+          <button type="button" id="toastOpenDirBtn" class="btn-ghost-sm hidden" data-i18n="btn_open_dir">打开所在目录</button>
+          <button type="button" id="toastCloseBtn" class="btn-ghost-sm" data-i18n="btn_close">关闭</button>
         </div>
       </div>
 
       <!-- 视图 01：站点与模型库 -->
-      <section class="view active" id="view-profiles" aria-label="站点与模型库">
+      <section class="view active" id="view-profiles" aria-label="Stations">
         <div class="section-head">
           <div class="inline-action">
-            <h2 class="section-title">已配置站点 <span id="profileCount" class="mono muted-count">0</span></h2>
-            <div class="filter-pills" id="profileFilterPills" role="group" aria-label="站点状态筛选">
-              <button type="button" class="pill-btn active" data-filter="all" aria-pressed="true">全部</button>
-              <button type="button" class="pill-btn" data-filter="ready" aria-pressed="false">就绪</button>
-              <button type="button" class="pill-btn" data-filter="placeholder" aria-pressed="false">待填 Key</button>
+            <h2 class="section-title"><span data-i18n="sec_profiles_title">已配置站点</span> <span id="profileCount" class="mono muted-count">0</span></h2>
+            <div class="filter-pills" id="profileFilterPills" role="group">
+              <button type="button" class="pill-btn active" data-filter="all" aria-pressed="true" data-i18n="filter_all">全部</button>
+              <button type="button" class="pill-btn" data-filter="ready" aria-pressed="false" data-i18n="filter_ready">就绪</button>
+              <button type="button" class="pill-btn" data-filter="local" aria-pressed="false" data-i18n="filter_local">本地免 Key</button>
+              <button type="button" class="pill-btn" data-filter="placeholder" aria-pressed="false" data-i18n="filter_placeholder">待填 Key</button>
             </div>
           </div>
           <div class="inline-action">
-            <span class="sub-inline mono dpapi-note" id="dpapiStatusNote">Windows DPAPI 本机加密</span>
-            <button type="button" id="newProfileBtn" class="btn-accent">+ 新建站点</button>
+            <button type="button" id="importProfilesBtn" class="btn-ghost-sm" data-i18n="btn_import_profiles">导入 JSON</button>
+            <input type="file" id="importProfilesFileInput" accept=".json,application/json" class="hidden" />
+            <button type="button" id="exportProfilesBtn" class="btn-ghost-sm" data-i18n="btn_export_profiles">导出配置 JSON</button>
+            <button type="button" id="newProfileBtn" class="btn-accent" data-i18n="btn_new_profile">+ 新建站点</button>
           </div>
         </div>
+
+        <!-- 动态标签过滤条 -->
+        <div id="profileTagFilterBar" class="tag-filter-bar hidden"></div>
 
         <div class="table-wrap ruled-table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width:92px;">状态</th>
-                <th>站点名称 / 接口地址</th>
-                <th>协议 · 模型</th>
-                <th>密钥尾号</th>
-                <th class="num">输入 / 输出 / 缓读 (每1M)</th>
-                <th style="width:176px;">操作</th>
+                <th style="width:96px;" data-i18n="th_status">状态</th>
+                <th data-i18n="th_station_url">站点名称 / 接口地址</th>
+                <th data-i18n="th_proto_model">协议 · 模型</th>
+                <th data-i18n="th_tags">标签</th>
+                <th data-i18n="th_key_tail">密钥 / 认证</th>
+                <th class="num" data-i18n="th_pricing">输入 / 输出 / 缓读 (每1M)</th>
+                <th style="width:168px;" data-i18n="th_actions">操作</th>
               </tr>
             </thead>
             <tbody id="profilesTableBody"></tbody>
@@ -139,43 +151,44 @@
         </div>
       </section>
 
-      <!-- 视图 02：全面体检台（炭黑总控读数带 + 可折叠配置托盘 + 主从联动示波工作台） -->
-      <section class="view" id="view-bench" aria-label="全面体检台">
-        <!-- 唯一实底反白峰值：仪器总控读数带 -->
+      <!-- 视图 02：全面体检台 -->
+      <section class="view" id="view-bench" aria-label="Benchmark">
         <div class="command-band">
           <div class="band-left">
-            <div class="preset-group" id="presetGroup" role="group" aria-label="体检预设档位">
-              <button type="button" class="preset-btn active" data-preset="quick" aria-pressed="true">快速省钱检</button>
-              <button type="button" class="preset-btn" data-preset="deep" aria-pressed="false">深度全检</button>
-              <button type="button" class="preset-btn" data-preset="custom" aria-pressed="false">自定义</button>
+            <div class="preset-group" id="presetGroup" role="group">
+              <button type="button" class="preset-btn active" data-preset="quick" aria-pressed="true" data-i18n="preset_quick">快速省钱检</button>
+              <button type="button" class="preset-btn" data-preset="deep" aria-pressed="false" data-i18n="preset_deep">深度全检</button>
+              <button type="button" class="preset-btn" data-preset="custom" aria-pressed="false" data-i18n="preset_custom">自定义</button>
             </div>
             <div class="band-sep" aria-hidden="true"></div>
-            <div class="cost-preview mono" id="benchCostPreview">未勾选站点</div>
+            <div class="cost-preview mono" id="benchCostPreview">...</div>
           </div>
           <div class="band-right">
-            <span class="banner-status mono" id="benchStatusText" aria-live="polite">就绪</span>
-            <button type="button" id="toggleConfigBtn" class="btn-band-ghost" aria-expanded="true">收起选站与模块 ▴</button>
-            <button type="button" id="stopBenchBtn" class="btn-danger-solid hidden">中止体检</button>
-            <button type="button" id="startBenchBtn" class="btn-accent" disabled>开始批量体检</button>
+            <span class="banner-status mono" id="benchStatusText" aria-live="polite" data-i18n="status_ready">就绪</span>
+            <button type="button" id="toggleConfigBtn" class="btn-band-ghost" aria-expanded="true" data-i18n="btn_tray_collapse">收起选站与模块 ▴</button>
+            <button type="button" id="stopBenchBtn" class="btn-danger-solid hidden" data-i18n="btn_stop_bench">中止体检</button>
+            <button type="button" id="startBenchBtn" class="btn-accent" disabled data-i18n="btn_start_bench">开始批量体检</button>
           </div>
         </div>
 
-        <!-- 轻量可折叠选站与模块配置托盘（收起后 100% 纵深让给主从示波工作台） -->
         <div class="config-tray" id="benchConfigTray">
           <div class="tray-col tray-stations">
             <div class="tray-head">
               <h2 id="benchProfileHeading">1. 待测站点</h2>
-              <button type="button" id="selectAllProfilesBtn" class="btn-ghost-sm">全选就绪</button>
+              <div class="inline-action">
+                <div id="benchTagSelectBar" class="inline-tag-picks"></div>
+                <button type="button" id="selectAllProfilesBtn" class="btn-ghost-sm" data-i18n="btn_select_all_ready">全选就绪</button>
+              </div>
             </div>
             <div id="benchProfileList" class="station-chip-grid"></div>
           </div>
 
           <div class="tray-col tray-modules">
             <div class="tray-head">
-              <h2>2. 体检模块与口径</h2>
+              <h2 data-i18n="bench_step2">2. 体检模块与口径</h2>
               <div class="inline-action">
-                <button type="button" id="toggleModulesBtn" class="btn-ghost-sm">展开微调</button>
-                <button type="button" id="toggleMethodHelpBtn" class="btn-ghost-sm">评分口径</button>
+                <button type="button" id="toggleModulesBtn" class="btn-ghost-sm" data-i18n="btn_expand_mod">展开微调</button>
+                <button type="button" id="toggleMethodHelpBtn" class="btn-ghost-sm" data-i18n="btn_method_help">评分口径</button>
               </div>
             </div>
             <div id="modulesCompactSummary" class="compact-modules-summary mono"></div>
@@ -183,41 +196,41 @@
               <div class="module-grid">
                 <label class="chk-row" for="optSpeed">
                   <input type="checkbox" id="optSpeed" checked />
-                  <span>流式 TTFB 与吞吐</span>
+                  <span data-i18n="mod_speed">流式 TTFB 与吞吐</span>
                 </label>
                 <div class="chk-row">
                   <label class="chk-inline" for="optCache">
                     <input type="checkbox" id="optCache" checked />
-                    <span>粘滞缓存</span>
+                    <span data-i18n="mod_cache">粘滞缓存</span>
                   </label>
-                  <label class="inline-mini-label" for="optCacheRounds">轮
+                  <label class="inline-mini-label" for="optCacheRounds"><span data-i18n="mod_rounds">轮</span>
                     <input id="optCacheRounds" class="mini-num mono" type="number" min="2" max="7" value="3" />
                   </label>
                 </div>
                 <label class="chk-row" for="optTool">
                   <input type="checkbox" id="optTool" checked />
-                  <span>Tool Calling 嵌套</span>
+                  <span data-i18n="mod_tool">Tool Calling 嵌套</span>
                 </label>
                 <div class="chk-row">
                   <label class="chk-inline" for="optConc">
                     <input type="checkbox" id="optConc" checked />
-                    <span>并发压测</span>
+                    <span data-i18n="mod_conc">并发压测</span>
                   </label>
-                  <label class="inline-mini-label" for="optConcNum">路
+                  <label class="inline-mini-label" for="optConcNum"><span data-i18n="mod_ways">路</span>
                     <input id="optConcNum" class="mini-num mono" type="number" min="2" max="10" value="5" />
                   </label>
                 </div>
                 <label class="chk-row" for="optAudit">
                   <input type="checkbox" id="optAudit" checked />
-                  <span>防偷换与逻辑审计</span>
+                  <span data-i18n="mod_audit">防偷换与逻辑审计</span>
                 </label>
                 <label class="chk-row" for="optAgentic">
                   <input type="checkbox" id="optAgentic" />
-                  <span>Agentic 2 轮闭环</span>
+                  <span data-i18n="mod_agentic">Agentic 2 轮闭环</span>
                 </label>
               </div>
               <fieldset class="needle-box">
-                <legend class="needle-title">长上下文捞针阶梯（K tokens）</legend>
+                <legend class="needle-title" data-i18n="mod_needle_title">长上下文捞针阶梯（K tokens）</legend>
                 <div class="needle-tiers">
                   <label for="needle16"><input id="needle16" type="checkbox" class="needle-chk" value="16" checked /> 16K</label>
                   <label for="needle32"><input id="needle32" type="checkbox" class="needle-chk" value="32" /> 32K</label>
@@ -226,99 +239,101 @@
                 </div>
               </fieldset>
             </div>
-            <div id="methodHelpBox" class="help-strip hidden">
-              <strong>评分（100 分）</strong>：流式吞吐 20（≥35 t/s 满分） · 粘滞缓存 25（均值 ≥80% PASS / 35–79% FLAKY / &lt;35% NO_CACHE） · Tool 15 · 并发 15 · 防偷换与逻辑 15 · 长文召回 10。<br />
-              <strong>每亿 Token 实测成本</strong>：按编码 Agent 典型配比（新输入 2M + 输出 2M + 缓写 8M + 可复用上下文 88M），将实测掉缓存比例回落按普通输入计价。
-            </div>
+            <div id="methodHelpBox" class="help-strip hidden"></div>
           </div>
         </div>
 
-        <!-- 主从联动示波工作台：左宽幅胜负矩阵 + 右常驻示波诊断/日志/JSON 面板 -->
         <div class="workbench-split" id="benchWorkbench">
           <div class="workbench-master">
             <div class="block-head">
               <div class="inline-action">
-                <h2>横向体检胜负矩阵</h2>
+                <h2 data-i18n="bench_matrix_title">横向体检胜负矩阵</h2>
                 <span class="sub-inline mono" id="benchPresetSummary"></span>
               </div>
-              <button type="button" id="exportCurrentBtn" class="btn-outline" disabled>导出本轮 Markdown</button>
+              <div class="inline-action">
+                <select id="benchExportFmt" class="select-compact" aria-label="Export format">
+                  <option value="md">Markdown</option>
+                  <option value="csv">CSV (Excel)</option>
+                  <option value="json">JSON</option>
+                </select>
+                <button type="button" id="exportCurrentBtn" class="btn-outline" disabled data-i18n="btn_export_batch">导出本轮</button>
+              </div>
             </div>
             <div class="table-wrap ruled-table-wrap">
               <table class="data-table compact-table">
                 <thead>
                   <tr>
-                    <th class="col-station">站点 / 模型</th>
-                    <th class="num" title="综合评分（0-100）">总分</th>
-                    <th class="num" title="首字延迟 (s) / 流式吞吐 (t/s)">TTFB / t/s</th>
-                    <th title="多轮固定前缀缓存命中曲线">粘滞缓存</th>
-                    <th class="num" title="计入掉缓存溢价的每亿 Token 实付">每亿折算</th>
+                    <th class="col-station" data-i18n="th_station_model">站点 / 模型</th>
+                    <th class="num" data-i18n="th_score">总分</th>
+                    <th class="num" data-i18n="th_ttfb_tps">TTFB / t/s</th>
+                    <th data-i18n="th_cache">粘滞缓存</th>
+                    <th class="num" data-i18n="th_bill_100m">每亿折算</th>
                   </tr>
                 </thead>
-                <tbody id="benchResultsBody">
-                  <tr><td colspan="5" class="empty-cell">勾选上方就绪站点并点击「开始批量体检」，点击任一结果行即可在右侧展开完整示波诊断、并发与防伪逐项核验</td></tr>
-                </tbody>
+                <tbody id="benchResultsBody"></tbody>
               </table>
             </div>
           </div>
 
-          <aside class="inspector-pane" id="benchInspectorPane" aria-label="实时示波诊断与日志">
+          <aside class="inspector-pane" id="benchInspectorPane" aria-label="Oscilloscope Inspector">
             <div class="inspector-head">
-              <div class="inspector-tabs" role="tablist" aria-label="诊断面板切页">
-                <button type="button" class="itab active" data-scope="bench" data-tab="diag" role="tab" aria-selected="true">示波诊断</button>
-                <button type="button" class="itab" data-scope="bench" data-tab="logs" role="tab" aria-selected="false">实时日志</button>
-                <button type="button" class="itab" data-scope="bench" data-tab="json" role="tab" aria-selected="false">原始 JSON</button>
+              <div class="inspector-tabs" role="tablist">
+                <button type="button" class="itab active" data-scope="bench" data-tab="diag" role="tab" aria-selected="true" data-i18n="tab_diag">示波诊断</button>
+                <button type="button" class="itab" data-scope="bench" data-tab="logs" role="tab" aria-selected="false" data-i18n="tab_logs">实时日志</button>
+                <button type="button" class="itab" data-scope="bench" data-tab="json" role="tab" aria-selected="false" data-i18n="tab_json">原始 JSON</button>
               </div>
               <span class="mono muted" id="benchProgressLabel">0 / 0</span>
             </div>
 
-            <div class="inspector-body" id="benchDiagPanel">
-              <div class="inspector-empty">
-                <div class="mono inspector-kicker">OSCILLOSCOPE INSPECTOR</div>
-                <div class="inspector-empty-title">等待实测样本</div>
-                <p>运行批量体检后，此处常驻展示所选站点的多轮缓存阶梯柱、标价与实付账单溢价拆解，以及防偷换逐项核验。</p>
-              </div>
-            </div>
+            <div class="inspector-body" id="benchDiagPanel"></div>
             <div class="inspector-body hidden" id="benchLogsPanel">
-              <pre id="benchLogBox" class="log-terminal">等待启动体检任务...</pre>
+              <pre id="benchLogBox" class="log-terminal">...</pre>
             </div>
             <div class="inspector-body hidden" id="benchJsonPanel">
-              <pre id="benchJsonBox" class="log-terminal">尚无选中记录的 JSON 详情</pre>
+              <pre id="benchJsonBox" class="log-terminal">...</pre>
             </div>
           </aside>
         </div>
       </section>
 
       <!-- 视图 03：左右分屏盲测 -->
-      <section class="view" id="view-blind" aria-label="左右分屏盲测">
+      <section class="view" id="view-blind" aria-label="Blind Arena">
         <div class="blind-controls">
           <div class="field-row three-col">
             <div class="field">
-              <label for="blindLeftSelect">候选站点 A</label>
+              <label for="blindLeftSelect" data-i18n="lbl_blind_a">候选站点 A</label>
               <select id="blindLeftSelect"></select>
             </div>
             <div class="field">
-              <label for="blindRightSelect">候选站点 B</label>
+              <label for="blindRightSelect" data-i18n="lbl_blind_b">候选站点 B</label>
               <select id="blindRightSelect"></select>
             </div>
             <div class="field">
-              <label for="blindPresetSelect">内置高区分度工程题</label>
+              <label for="blindPresetSelect" data-i18n="lbl_blind_preset">题库选择</label>
               <select id="blindPresetSelect"></select>
             </div>
           </div>
           <div class="field mt-12">
-            <label for="blindPromptInput">测试题目（支持内置题或粘贴真实排错/重构代码，按 Ctrl+Enter 发起）</label>
-            <textarea id="blindPromptInput" rows="3" placeholder="输入测试题目..."></textarea>
+            <div class="tray-head" style="margin-bottom:4px;">
+              <label for="blindPromptInput" data-i18n="lbl_blind_prompt">测试题目</label>
+              <div class="inline-action">
+                <input id="customPromptTitleInput" type="text" class="input-compact hidden" placeholder="Prompt title..." />
+                <button type="button" id="saveCustomPromptBtn" class="btn-ghost-sm" data-i18n="btn_save_prompt">存入我的题库</button>
+                <button type="button" id="delCustomPromptBtn" class="btn-ghost-sm hidden" data-i18n="btn_del_prompt">删此自建题</button>
+              </div>
+            </div>
+            <textarea id="blindPromptInput" rows="3"></textarea>
           </div>
           <div class="blind-bar-actions">
             <label class="chk-inline" for="blindMaskCheck">
               <input type="checkbox" id="blindMaskCheck" checked />
-              <span>盲测遮罩（随机交换左右并隐藏站名，投票后自动揭晓）</span>
+              <span data-i18n="lbl_blind_mask">盲测遮罩</span>
             </label>
             <div class="btn-group">
               <span class="mono muted" id="blindElapsedLabel"></span>
-              <button type="button" id="stopBlindBtn" class="btn-danger-solid hidden">取消</button>
-              <button type="button" id="revealBlindBtn" class="btn-outline hidden">揭晓真实站名</button>
-              <button type="button" id="runBlindBtn" class="btn-accent">同时发送双站对比</button>
+              <button type="button" id="stopBlindBtn" class="btn-danger-solid hidden" data-i18n="btn_cancel">取消</button>
+              <button type="button" id="revealBlindBtn" class="btn-outline hidden" data-i18n="btn_reveal">揭晓真实站名</button>
+              <button type="button" id="runBlindBtn" class="btn-accent" data-i18n="btn_run_blind">同时发送双站对比</button>
             </div>
           </div>
         </div>
@@ -330,15 +345,15 @@
             <div class="blind-col-head">
               <div class="arena-id-wrap">
                 <span class="arena-badge badge-a mono">A</span>
-                <strong id="blindALabel">候选 A</strong>
+                <strong id="blindALabel" data-i18n="blind_cand_a">候选 A</strong>
                 <span class="mono muted" id="blindAModel"></span>
               </div>
               <div class="mono metrics-inline" id="blindAMetrics">-</div>
             </div>
-            <div class="blind-output md-body" id="blindAOutput">等待双站输出...</div>
+            <div class="blind-output md-body" id="blindAOutput" data-i18n="blind_wait">等待双站输出...</div>
             <div class="blind-vote-bar">
-              <button type="button" class="btn-outline vote-btn" data-side="left" disabled>判左侧 A 更优</button>
-              <button type="button" class="btn-ghost-sm vote-btn" data-side="tie" disabled>平局</button>
+              <button type="button" class="btn-outline vote-btn" data-side="left" disabled data-i18n="btn_vote_a">判左侧 A 更优</button>
+              <button type="button" class="btn-ghost-sm vote-btn" data-side="tie" disabled data-i18n="btn_vote_tie">平局</button>
             </div>
           </div>
 
@@ -346,30 +361,30 @@
             <div class="blind-col-head">
               <div class="arena-id-wrap">
                 <span class="arena-badge badge-b mono">B</span>
-                <strong id="blindBLabel">候选 B</strong>
+                <strong id="blindBLabel" data-i18n="blind_cand_b">候选 B</strong>
                 <span class="mono muted" id="blindBModel"></span>
               </div>
               <div class="mono metrics-inline" id="blindBMetrics">-</div>
             </div>
-            <div class="blind-output md-body" id="blindBOutput">等待双站输出...</div>
+            <div class="blind-output md-body" id="blindBOutput" data-i18n="blind_wait">等待双站输出...</div>
             <div class="blind-vote-bar">
-              <button type="button" class="btn-outline vote-btn" data-side="right" disabled>判右侧 B 更优</button>
+              <button type="button" class="btn-outline vote-btn" data-side="right" disabled data-i18n="btn_vote_b">判右侧 B 更优</button>
             </div>
           </div>
         </div>
 
         <div class="block-head mt-20">
-          <h2>盲测胜率与投票档案 <span id="blindHistCount" class="mono muted-count">0</span></h2>
+          <h2><span data-i18n="blind_archive_title">盲测胜率与投票档案</span> <span id="blindHistCount" class="mono muted-count">0</span></h2>
           <span class="sub-inline mono" id="blindWinSummary"></span>
         </div>
         <div class="table-wrap ruled-table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>时间</th>
-                <th>测试题目</th>
-                <th>对阵双方</th>
-                <th>胜出方</th>
+                <th data-i18n="th_time">时间</th>
+                <th data-i18n="th_prompt">测试题目</th>
+                <th data-i18n="th_matchup">对阵双方</th>
+                <th data-i18n="th_winner">胜出方</th>
               </tr>
             </thead>
             <tbody id="blindHistoryBody"></tbody>
@@ -377,19 +392,25 @@
         </div>
       </section>
 
-      <!-- 视图 04：历史与报表（炭黑 KPI 读数带 + 左历史胜负榜 / 右常驻审计裁定面板） -->
-      <section class="view" id="view-history" aria-label="历史与报表">
-        <!-- 顶部炭黑反白 KPI 读数带 -->
+      <!-- 视图 04：历史与报表 -->
+      <section class="view" id="view-history" aria-label="History">
         <div class="kpi-band" id="historyKpiStrip"></div>
 
         <div class="section-head history-head mt-14">
           <div class="inline-action filter-bar">
-            <label for="historyFilterInput" class="sr-only">按站点或模型名筛选</label>
-            <input id="historyFilterInput" type="text" placeholder="按站点或模型名筛选（回车确认）" />
-            <button type="button" id="refreshHistoryBtn" class="btn-outline">筛选</button>
-            <button type="button" id="clearHistoryFilterBtn" class="btn-ghost-sm hidden">清空</button>
+            <label for="historyFilterInput" class="sr-only">Filter</label>
+            <input id="historyFilterInput" type="text" data-i18n-placeholder="ph_history_filter" placeholder="按站点或模型名筛选" />
+            <button type="button" id="refreshHistoryBtn" class="btn-outline" data-i18n="btn_filter">筛选</button>
+            <button type="button" id="clearHistoryFilterBtn" class="btn-ghost-sm hidden" data-i18n="btn_clear">清空</button>
           </div>
-          <button type="button" id="exportSelectedHistoryBtn" class="btn-accent" disabled>导出勾选 (0)</button>
+          <div class="inline-action">
+            <select id="historyExportFmt" class="select-compact" aria-label="History export format">
+              <option value="md">Markdown</option>
+              <option value="csv">CSV (Excel)</option>
+              <option value="json">JSON</option>
+            </select>
+            <button type="button" id="exportSelectedHistoryBtn" class="btn-accent" disabled>导出勾选 (0)</button>
+          </div>
         </div>
 
         <div class="workbench-split history-split">
@@ -398,14 +419,14 @@
               <table class="data-table compact-table history-table">
                 <thead>
                   <tr>
-                    <th style="width:30px;"><input type="checkbox" id="historyCheckAll" aria-label="全选历史记录" /></th>
-                    <th aria-sort="descending"><button type="button" class="sort-btn" data-sort="created_at">时间 <span class="sort-ind mono">↓</span></button></th>
-                    <th class="col-station">站点 / 模型</th>
-                    <th class="num" aria-sort="none"><button type="button" class="sort-btn num" data-sort="overall_score">总分 <span class="sort-ind mono">⇅</span></button></th>
-                    <th class="num" aria-sort="none" title="首字延迟 (s) / 流式吞吐 (t/s)"><button type="button" class="sort-btn num" data-sort="tps">TTFB / t/s <span class="sort-ind mono">⇅</span></button></th>
-                    <th aria-sort="none" title="多轮固定前缀缓存命中曲线"><button type="button" class="sort-btn" data-sort="cache_avg_hit">粘滞缓存 <span class="sort-ind mono">⇅</span></button></th>
-                    <th class="num" aria-sort="none" title="已按统一人民币口径折算排序（USD×7.2）"><button type="button" class="sort-btn num" data-sort="effective_100m">每亿折算 <span class="sort-ind mono">⇅</span></button></th>
-                    <th style="width:46px;">操作</th>
+                    <th style="width:30px;"><input type="checkbox" id="historyCheckAll" aria-label="Select All" /></th>
+                    <th aria-sort="descending"><button type="button" class="sort-btn" data-sort="created_at"><span data-i18n="th_time">时间</span> <span class="sort-ind mono">↓</span></button></th>
+                    <th class="col-station" data-i18n="th_station_model">站点 / 模型</th>
+                    <th class="num" aria-sort="none"><button type="button" class="sort-btn num" data-sort="overall_score"><span data-i18n="th_score">总分</span> <span class="sort-ind mono">⇅</span></button></th>
+                    <th class="num" aria-sort="none"><button type="button" class="sort-btn num" data-sort="tps"><span data-i18n="th_ttfb_tps">TTFB / t/s</span> <span class="sort-ind mono">⇅</span></button></th>
+                    <th aria-sort="none"><button type="button" class="sort-btn" data-sort="cache_avg_hit"><span data-i18n="th_cache">粘滞缓存</span> <span class="sort-ind mono">⇅</span></button></th>
+                    <th class="num" aria-sort="none"><button type="button" class="sort-btn num" data-sort="effective_100m"><span data-i18n="th_bill_100m">每亿折算</span> <span class="sort-ind mono">⇅</span></button></th>
+                    <th style="width:46px;" data-i18n="th_actions">操作</th>
                   </tr>
                 </thead>
                 <tbody id="historyTableBody"></tbody>
@@ -413,119 +434,296 @@
             </div>
           </div>
 
-          <aside class="inspector-pane" id="historyInspectorPane" aria-label="历史审计裁定面板">
+          <aside class="inspector-pane" id="historyInspectorPane" aria-label="Audit Inspector">
             <div class="inspector-head">
-              <div class="inspector-tabs" role="tablist" aria-label="历史明细切页">
-                <button type="button" class="itab active" data-scope="history" data-tab="diag" role="tab" aria-selected="true">审计裁定</button>
-                <button type="button" class="itab" data-scope="history" data-tab="json" role="tab" aria-selected="false">原始 JSON</button>
+              <div class="inspector-tabs" role="tablist">
+                <button type="button" class="itab active" data-scope="history" data-tab="diag" role="tab" aria-selected="true" data-i18n="tab_audit">审计裁定</button>
+                <button type="button" class="itab" data-scope="history" data-tab="json" role="tab" aria-selected="false" data-i18n="tab_json">原始 JSON</button>
               </div>
               <span class="mono muted" id="historyInspectTime">-</span>
             </div>
 
-            <div class="inspector-body" id="historyDiagPanel">
-              <div class="inspector-empty">
-                <div class="mono inspector-kicker">AUDIT INSPECTOR</div>
-                <div class="inspector-empty-title">点选左侧任一历史样本</div>
-                <p>右侧将即时呈现粘滞缓存阶梯柱、实付账单溢价拆解与防偷换协议核验，无需上下翻页。</p>
-              </div>
-            </div>
+            <div class="inspector-body" id="historyDiagPanel"></div>
             <div class="inspector-body hidden" id="historyJsonPanel">
-              <pre id="historyJsonBox" class="log-terminal">尚无选中记录</pre>
+              <pre id="historyJsonBox" class="log-terminal">...</pre>
             </div>
           </aside>
+        </div>
+      </section>
+
+      <!-- 视图 05：主题体系、个性化工作负载与跨平台设置 -->
+      <section class="view" id="view-settings" aria-label="Settings">
+        <div class="settings-stack">
+          <!-- 1. 主题画廊与自定义引擎 -->
+          <div class="settings-block">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title" data-i18n="set_theme_sec">一、主题体系与自定义外观引擎</h2>
+                <div class="sub-inline" data-i18n="set_theme_desc">5 套预设 + 自定义外观</div>
+              </div>
+              <div class="inline-action">
+                <button type="button" id="importThemeBtn" class="btn-ghost-sm" data-i18n="btn_import_theme">导入主题 JSON</button>
+                <input type="file" id="importThemeFileInput" accept=".json,application/json" class="hidden" />
+                <button type="button" id="exportThemeBtn" class="btn-outline" data-i18n="btn_export_theme">导出主题 JSON</button>
+              </div>
+            </div>
+
+            <div id="themeGalleryGrid" class="theme-gallery-grid"></div>
+
+            <div class="custom-theme-grid mt-14">
+              <div class="field">
+                <label for="setAccentColor" data-i18n="set_accent_lbl">自定义主信号色 (Accent)</label>
+                <div class="inline-action">
+                  <input id="setAccentColor" type="color" class="color-swatch-input" value="#C94A22" />
+                  <span id="setAccentHex" class="mono sub-inline">Default</span>
+                  <button type="button" id="resetAccentBtn" class="btn-ghost-sm" data-i18n="btn_reset_accent">恢复主题默认色</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="setRadiusSelect" data-i18n="set_radius_lbl">边角几何风格</label>
+                <select id="setRadiusSelect">
+                  <option value="0px" data-i18n="rad_sharp">0px · 包豪斯极简直角</option>
+                  <option value="2px" selected data-i18n="rad_inst">2px · 精密仪器微角</option>
+                  <option value="6px" data-i18n="rad_soft">6px · 温和编辑圆角</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="setDensitySelect" data-i18n="set_density_lbl">界面信息密度</label>
+                <select id="setDensitySelect">
+                  <option value="compact" data-i18n="den_compact">紧凑 Compact</option>
+                  <option value="standard" selected data-i18n="den_standard">标准 Standard</option>
+                  <option value="relaxed" data-i18n="den_relaxed">舒展 Relaxed</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="setFontSizeSelect" data-i18n="set_fontsize_lbl">正文字号基准</label>
+                <select id="setFontSizeSelect">
+                  <option value="13">13px</option>
+                  <option value="14" selected>14px</option>
+                  <option value="15">15px</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="setMonoFontSelect" data-i18n="set_mono_lbl">等宽数字字体偏好</label>
+                <select id="setMonoFontSelect">
+                  <option value="cascadia">Cascadia Mono</option>
+                  <option value="jetbrains">JetBrains Mono</option>
+                  <option value="consolas">Consolas</option>
+                  <option value="system">System UI Mono</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="setBgLightHex">Canvas Hex (Light / Dark)</label>
+                <div class="inline-action">
+                  <input id="setBgLightHex" type="text" class="input-compact mono" style="width:94px;" placeholder="#F5F3EE" />
+                  <input id="setBgDarkHex" type="text" class="input-compact mono" style="width:94px;" placeholder="#141413" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. 工作负载、评分权重与多币种汇率 -->
+          <div class="settings-block">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title" data-i18n="set_workload_sec">二、工作负载场景、评分权重与多币种汇率</h2>
+                <div class="sub-inline" data-i18n="set_workload_desc">定制 100 分权重与结算汇率</div>
+              </div>
+              <div class="inline-action">
+                <button type="button" id="resetPersonalBtn" class="btn-ghost-sm" data-i18n="btn_reset_personal">恢复默认口径</button>
+                <button type="button" id="savePersonalBtn" class="btn-accent" data-i18n="btn_save_personal">保存个性化计算口径</button>
+              </div>
+            </div>
+
+            <div class="field-row three-col">
+              <div class="field">
+                <label for="setWorkloadSelect" data-i18n="set_wl_preset_lbl">业务场景模板</label>
+                <select id="setWorkloadSelect">
+                  <option value="coding_agent" data-i18n="wl_coding">编码 Agent</option>
+                  <option value="general_chat" data-i18n="wl_chat">日常对话</option>
+                  <option value="long_rag" data-i18n="wl_rag">长文 RAG</option>
+                  <option value="high_throughput" data-i18n="wl_batch">高并发批处理</option>
+                  <option value="custom" data-i18n="wl_custom">自定义</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="setDisplayCurrency" data-i18n="set_cur_lbl">全局统一展示币种</label>
+                <select id="setDisplayCurrency">
+                  <option value="RMB">RMB (¥)</option>
+                  <option value="USD">USD ($)</option>
+                  <option value="EUR">EUR (€)</option>
+                  <option value="JPY">JPY (¥)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="setGlobalTimeout" data-i18n="set_timeout_lbl">全局默认超时（秒）</label>
+                <input id="setGlobalTimeout" class="mono" type="number" min="15" max="600" value="90" />
+              </div>
+            </div>
+
+            <div class="mt-14">
+              <div class="tray-head">
+                <span class="ctrl-label" data-i18n="set_weights_lbl">六维评分权重</span>
+                <span id="weightSumLabel" class="mono sub-inline">Sum: 100</span>
+              </div>
+              <div class="field-row six-col">
+                <div class="field"><label for="wSpeed">Speed</label><input id="wSpeed" class="mono weight-inp" type="number" min="0" max="100" value="20" /></div>
+                <div class="field"><label for="wCache">Cache</label><input id="wCache" class="mono weight-inp" type="number" min="0" max="100" value="25" /></div>
+                <div class="field"><label for="wTool">Tool</label><input id="wTool" class="mono weight-inp" type="number" min="0" max="100" value="15" /></div>
+                <div class="field"><label for="wConc">Concurrency</label><input id="wConc" class="mono weight-inp" type="number" min="0" max="100" value="15" /></div>
+                <div class="field"><label for="wAudit">Audit</label><input id="wAudit" class="mono weight-inp" type="number" min="0" max="100" value="15" /></div>
+                <div class="field"><label for="wNeedle">Needle</label><input id="wNeedle" class="mono weight-inp" type="number" min="0" max="100" value="10" /></div>
+              </div>
+            </div>
+
+            <div class="field-row mt-14">
+              <div>
+                <div class="ctrl-label" style="margin-bottom:6px;" data-i18n="set_mix_lbl">每亿 Token 流量构成</div>
+                <div class="field-row four-col">
+                  <div class="field"><label for="mixIn">Fresh In</label><input id="mixIn" class="mono mix-inp" type="number" min="0" max="100" value="2" /></div>
+                  <div class="field"><label for="mixOut">Output</label><input id="mixOut" class="mono mix-inp" type="number" min="0" max="100" value="2" /></div>
+                  <div class="field"><label for="mixCW">Cache W</label><input id="mixCW" class="mono mix-inp" type="number" min="0" max="100" value="8" /></div>
+                  <div class="field"><label for="mixCR">Reusable</label><input id="mixCR" class="mono mix-inp" type="number" min="0" max="100" value="88" /></div>
+                </div>
+              </div>
+              <div>
+                <div class="ctrl-label" style="margin-bottom:6px;" data-i18n="set_fx_lbl">汇率基准（相对 1 USD）</div>
+                <div class="field-row three-col">
+                  <div class="field"><label for="fxRmb">1 USD → RMB</label><input id="fxRmb" class="mono" type="number" step="0.01" min="0.01" value="7.20" /></div>
+                  <div class="field"><label for="fxEur">1 USD → EUR</label><input id="fxEur" class="mono" type="number" step="0.01" min="0.01" value="0.92" /></div>
+                  <div class="field"><label for="fxJpy">1 USD → JPY</label><input id="fxJpy" class="mono" type="number" step="0.1" min="0.1" value="155.0" /></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. 跨平台运行与存储状态 -->
+          <div class="settings-block">
+            <h2 class="section-title" data-i18n="set_data_sec">三、数据存储、跨平台运行与配置迁移</h2>
+            <ul class="kv-list mt-12">
+              <li><span class="kv-key" data-i18n="set_runtime_lbl">当前运行模式</span><span class="kv-val mono" id="setRuntimeInfo">-</span></li>
+              <li><span class="kv-key" data-i18n="set_db_lbl">SQLite 便携库位置</span><span class="kv-val mono" id="setDbPathInfo">-</span></li>
+            </ul>
+            <div class="help-strip mono mt-12" data-i18n="set_web_tip">python app.py --web --port 8765</div>
+          </div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- 视图 01 侧滑编辑抽屉 -->
+  <!-- 视图 01 侧滑编辑抽屉（含 11 厂商快速模板、免 Key 本地端点、标签与自定义请求头） -->
   <div id="editorBackdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
   <aside id="editorDrawer" class="drawer-panel hidden" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
     <div class="drawer-head">
-      <h2 id="editorTitle">新建中转站配置</h2>
-      <button type="button" id="closeEditorBtn" class="btn-ghost-sm">取消 (Esc)</button>
+      <h2 id="editorTitle" data-i18n="drawer_new_title">新建中转站配置</h2>
+      <button type="button" id="closeEditorBtn" class="btn-ghost-sm" data-i18n="btn_close">关闭</button>
     </div>
     <form id="profileForm" class="form-grid drawer-body">
       <input type="hidden" id="pfId" />
+
+      <div class="field preset-fill-box">
+        <label for="pfProviderPreset" data-i18n="lbl_provider_preset">一键厂商 / 本地模型模板</label>
+        <select id="pfProviderPreset"></select>
+      </div>
+
       <div class="field">
-        <label for="pfName">站点 / 分组备注名 *</label>
-        <input id="pfName" type="text" placeholder="例：Alpha-Relay-Responses / Gamma-Claude" required aria-required="true" />
+        <label for="pfName" data-i18n="lbl_pf_name">站点 / 分组备注名 *</label>
+        <input id="pfName" type="text" placeholder="Alpha-Relay / Ollama-Local" required aria-required="true" />
       </div>
 
       <div class="field-row">
         <div class="field">
-          <label for="pfProtocol">协议类型 *</label>
+          <label for="pfProtocol" data-i18n="lbl_pf_proto">协议类型 *</label>
           <select id="pfProtocol">
             <option value="openai_chat">OpenAI Chat</option>
             <option value="openai_responses">OpenAI Responses</option>
             <option value="anthropic">Anthropic Messages</option>
-            <option value="gemini">Gemini 原生</option>
+            <option value="gemini">Gemini Native</option>
           </select>
         </div>
         <div class="field">
-          <label for="pfCurrency">标价币种</label>
+          <label for="pfCurrency" data-i18n="lbl_pf_currency">标价币种</label>
           <select id="pfCurrency">
-            <option value="RMB">人民币 (¥)</option>
-            <option value="USD">美元 ($)</option>
+            <option value="RMB">RMB (¥)</option>
+            <option value="USD">USD ($)</option>
+            <option value="EUR">EUR (€)</option>
+            <option value="JPY">JPY (¥)</option>
           </select>
         </div>
       </div>
 
       <div class="field">
-        <label for="pfBaseUrl">Base URL *</label>
+        <label for="pfBaseUrl" data-i18n="lbl_pf_url">Base URL *</label>
         <input id="pfBaseUrl" class="mono" type="url" placeholder="https://api.example.com" required aria-required="true" />
       </div>
 
-      <div class="field">
-        <label for="pfApiKey">API Key（经 DPAPI 加密；编辑时留空保留原 Key）</label>
+      <label class="chk-inline" for="pfAllowEmptyKey">
+        <input type="checkbox" id="pfAllowEmptyKey" />
+        <span data-i18n="lbl_pf_nokey">本地端点免 API Key（如 Ollama / LM Studio / vLLM）</span>
+      </label>
+
+      <div class="field" id="pfApiKeyField">
+        <label for="pfApiKey" data-i18n="lbl_pf_key">API Key</label>
         <div class="inline-action">
           <input id="pfApiKey" class="mono" type="password" placeholder="sk-..." autocomplete="off" />
-          <button type="button" id="toggleKeyVisBtn" class="btn-ghost-sm">显示</button>
+          <button type="button" id="toggleKeyVisBtn" class="btn-ghost-sm" data-i18n="btn_show">显示</button>
         </div>
       </div>
 
       <div class="field">
-        <label for="pfModel">模型名称 *（可一键拉取 /v1/models）</label>
+        <label for="pfModel" data-i18n="lbl_pf_model">模型名称 *</label>
         <div class="inline-action">
-          <input id="pfModel" class="mono" type="text" list="fetchedModelsList" placeholder="gpt-4o / claude-sonnet-4" required aria-required="true" />
+          <input id="pfModel" class="mono" type="text" list="fetchedModelsList" placeholder="gpt-4o / claude-sonnet-4 / qwen2.5-coder:14b" required aria-required="true" />
           <datalist id="fetchedModelsList"></datalist>
-          <button type="button" id="fetchModelsBtn" class="btn-outline">拉取模型</button>
+          <button type="button" id="fetchModelsBtn" class="btn-outline" data-i18n="btn_fetch_models">拉取模型</button>
         </div>
-        <div class="field-hint" id="fetchModelsHint">拉取成功后可在输入框下拉选择</div>
+        <div class="field-hint" id="fetchModelsHint" data-i18n="hint_fetch_models">拉取成功后可在输入框下拉选择</div>
       </div>
 
-      <div class="divider-label">单价配置（选填，每 1M 绝对单价；缓写留空默认按输入价 1.25 倍估算）</div>
+      <div class="field">
+        <label for="pfTags" data-i18n="lbl_pf_tags">标签分组</label>
+        <input id="pfTags" type="text" placeholder="Primary, Coding, Local" />
+      </div>
+
+      <div class="divider-label" data-i18n="lbl_pf_pricing_div">单价配置</div>
       <div class="field-row four-col">
+        <div class="field"><label for="pfPriceIn" data-i18n="lbl_price_in">输入 / 1M</label><input id="pfPriceIn" class="mono" type="number" min="0" step="0.001" placeholder="0.64" /></div>
+        <div class="field"><label for="pfPriceOut" data-i18n="lbl_price_out">输出 / 1M</label><input id="pfPriceOut" class="mono" type="number" min="0" step="0.001" placeholder="3.20" /></div>
+        <div class="field"><label for="pfPriceCR" data-i18n="lbl_price_cr">缓读 / 1M</label><input id="pfPriceCR" class="mono" type="number" min="0" step="0.001" placeholder="0.032" /></div>
+        <div class="field"><label for="pfPriceCW" data-i18n="lbl_price_cw">缓写 / 1M</label><input id="pfPriceCW" class="mono" type="number" min="0" step="0.001" placeholder="0.80" /></div>
+      </div>
+
+      <div class="divider-label" data-i18n="lbl_pf_adv_div">高级选项</div>
+      <div class="field-row">
         <div class="field">
-          <label for="pfPriceIn">输入 / 1M</label>
-          <input id="pfPriceIn" class="mono" type="number" min="0" step="0.001" placeholder="0.64" />
+          <label for="pfTimeoutOverride" data-i18n="lbl_pf_timeout">独立超时（秒）</label>
+          <input id="pfTimeoutOverride" class="mono" type="number" min="0" max="600" step="1" placeholder="0" />
         </div>
         <div class="field">
-          <label for="pfPriceOut">输出 / 1M</label>
-          <input id="pfPriceOut" class="mono" type="number" min="0" step="0.001" placeholder="3.20" />
-        </div>
-        <div class="field">
-          <label for="pfPriceCR">缓读 / 1M</label>
-          <input id="pfPriceCR" class="mono" type="number" min="0" step="0.001" placeholder="0.032" />
-        </div>
-        <div class="field">
-          <label for="pfPriceCW">缓写 / 1M</label>
-          <input id="pfPriceCW" class="mono" type="number" min="0" step="0.001" placeholder="0.80" />
+          <label for="pfNotes" data-i18n="lbl_pf_notes">备注</label>
+          <input id="pfNotes" type="text" placeholder="Sticky pool / 9折" />
         </div>
       </div>
 
       <div class="field">
-        <label for="pfNotes">备注</label>
-        <input id="pfNotes" type="text" placeholder="如：充值9.1折、粘滞号池、仅跑GPT" />
+        <label for="pfCustomHeaders" data-i18n="lbl_pf_headers">自定义请求头 JSON</label>
+        <textarea id="pfCustomHeaders" class="mono" rows="2" placeholder='{"HTTP-Referer": "https://example.com", "X-Title": "RelayBench"}'></textarea>
       </div>
 
       <div class="drawer-foot">
-        <button type="button" id="cancelEditBtn" class="btn-outline">取消编辑</button>
-        <button type="submit" id="saveProfileSubmitBtn" class="btn-accent">加密保存站点</button>
+        <button type="button" id="cancelEditBtn" class="btn-outline" data-i18n="btn_cancel_edit">取消编辑</button>
+        <button type="submit" id="saveProfileSubmitBtn" class="btn-accent" data-i18n="btn_save_new">加密保存 (Ctrl+Enter)</button>
       </div>
     </form>
   </aside>
 
+  <script src="i18n.js"></script>
+  <script src="themes.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

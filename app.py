@@ -1,23 +1,28 @@
 """
-RelayBench — 本地 API 中转站体检桌面应用入口
-使用 pywebview (Edge WebView2) + 本地多线程桥接 API。
+RelayBench — 跨平台本地 API 中转站体检与审计桌面应用 / 浏览器 Web 服务入口
+支持：
+1. 原生桌面模式（pywebview：Windows Edge WebView2 / macOS Cocoa / Linux GTK）
+2. 浏览器 Web 服务模式：`python app.py --web [--host 127.0.0.1] [--port 8765] [--no-browser]`
 """
 
+import argparse
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 import random
+import subprocess
 import sys
 import threading
 import time
 import uuid
+import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import webview
-
-from core.blind_test import BUILTIN_PROMPTS, run_blind_comparison
-from core.exporter import export_runs_markdown
+from core.blind_test import BUILTIN_PROMPTS, BUILTIN_PROMPTS_BY_LANG, run_blind_comparison
+from core.exporter import export_runs_csv, export_runs_json, export_runs_markdown
 from core.protocols import fetch_models
-from core.storage import Storage
+from core.storage import Storage, is_local_url, parse_custom_headers
 from core.suites import run_benchmark
 
 
@@ -28,9 +33,10 @@ def get_ui_dir() -> Path:
 
 
 class BridgeAPI:
-    def __init__(self, storage: Storage) -> None:
+    def __init__(self, storage: Storage, runtime_mode: str = "desktop") -> None:
         self.storage = storage
-        self._window: Optional[webview.Window] = None
+        self.runtime_mode = runtime_mode
+        self._window: Any = None
         self._lock = threading.Lock()
         self._bench_cancel = threading.Event()
         self._blind_cancel = threading.Event()
@@ -55,7 +61,7 @@ class BridgeAPI:
             "error": "",
         }
 
-    def attach_window(self, window: webview.Window) -> None:
+    def attach_window(self, window: Any) -> None:
         self._window = window
 
     # ---------------- Init & Settings ----------------
@@ -64,9 +70,12 @@ class BridgeAPI:
         return {
             "settings": self.storage.get_settings(),
             "profiles": self.storage.list_profiles(),
-            "runs": self.storage.list_runs(limit=60),
+            "runs": self.storage.list_runs(limit=80),
             "blind_prompts": BUILTIN_PROMPTS,
-            "blind_history": self.storage.list_blind_tests(limit=25),
+            "blind_prompts_by_lang": BUILTIN_PROMPTS_BY_LANG,
+            "custom_prompts": self.storage.list_custom_prompts(),
+            "blind_history": self.storage.list_blind_tests(limit=30),
+            "runtime_mode": self.runtime_mode,
         }
 
     def save_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -95,14 +104,47 @@ class BridgeAPI:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def export_profiles_json(self) -> Dict[str, Any]:
+        payload = self.storage.export_profiles_payload()
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        default_name = f"relaybench_profiles_{time.strftime('%Y%m%d_%H%M%S')}.json"
+        if self._window and self.runtime_mode == "desktop":
+            try:
+                import webview
+                path = self._window.create_file_dialog(
+                    webview.FileDialog.SAVE,
+                    save_filename=default_name,
+                    file_types=("JSON Files (*.json)", "All Files (*.*)"),
+                )
+                if not path:
+                    return {"ok": False, "error": "Cancelled"}
+                target = path[0] if isinstance(path, (list, tuple)) else path
+                Path(target).write_text(text, encoding="utf-8")
+                return {"ok": True, "path": str(target), "filename": default_name, "content": text}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+        return {"ok": True, "filename": default_name, "content": text, "path": ""}
+
+    def import_profiles_json(self, raw_json: str) -> Dict[str, Any]:
+        try:
+            res = self.storage.import_profiles_json(raw_json)
+            return {"ok": True, **res}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def open_path(self, target_path: str) -> Dict[str, Any]:
         try:
             p = Path(target_path)
             folder = p.parent if p.is_file() else p
-            if folder.exists() and sys.platform == "win32":
+            if not folder.exists():
+                return {"ok": False, "error": "Path does not exist"}
+            if sys.platform == "win32":
                 os.startfile(str(folder))
-                return {"ok": True}
-            return {"ok": False, "error": "路径不存在"}
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(folder)])
+            else:
+                subprocess.Popen(["xdg-open", str(folder)])
+            return {"ok": True}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -110,15 +152,28 @@ class BridgeAPI:
         protocol = str(payload.get("protocol") or "openai_chat")
         base_url = str(payload.get("base_url") or "").strip()
         api_key = str(payload.get("api_key") or "").strip()
+        allow_empty = bool(payload.get("allow_empty_key", False)) or is_local_url(base_url)
         pid = payload.get("id")
-        if not api_key and pid:
+        extra_headers: Dict[str, str] = {}
+        try:
+            extra_headers = parse_custom_headers(payload.get("custom_headers", "{}"))
+        except Exception as e:
+            return {"ok": False, "models": [], "error": str(e)}
+
+        if pid:
             p = self.storage.get_profile_with_secret(int(pid))
             if p:
-                api_key = p["api_key"]
+                if not api_key:
+                    api_key = p["api_key"]
                 if not base_url:
                     base_url = p["base_url"]
-        if not base_url or not api_key:
-            return {"ok": False, "models": [], "error": "请先填写 Base URL 与 API Key"}
+                if not extra_headers and p.get("custom_headers"):
+                    extra_headers = p["custom_headers"]
+                if p.get("allow_empty_key"):
+                    allow_empty = True
+
+        if not base_url or (not api_key and not allow_empty):
+            return {"ok": False, "models": [], "error": "Base URL & API Key required (or enable local no-key mode)"}
         st = self.storage.get_settings()
         return fetch_models(
             protocol=protocol,
@@ -126,6 +181,7 @@ class BridgeAPI:
             api_key=api_key,
             proxy_mode=st.get("proxy_mode", "system"),
             custom_proxy=st.get("custom_proxy", ""),
+            extra_headers=extra_headers or None,
         )
 
     # ---------------- Benchmark Job ----------------
@@ -133,9 +189,9 @@ class BridgeAPI:
     def start_benchmark(self, profile_ids: List[int], options: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
             if self._bench_state["running"]:
-                return {"ok": False, "error": "已有体检任务正在运行，请等待完成"}
+                return {"ok": False, "error": "A benchmark batch is already running"}
             if not profile_ids:
-                return {"ok": False, "error": "请至少勾选一个待测站点"}
+                return {"ok": False, "error": "Please select at least one station"}
             batch_id = uuid.uuid4().hex[:10]
             self._bench_cancel.clear()
             self._bench_state = {
@@ -146,7 +202,7 @@ class BridgeAPI:
                 "progress": 0,
                 "total": len(profile_ids),
                 "current_name": "",
-                "logs": [f"[{time.strftime('%H:%M:%S')}] 启动批量体检，共 {len(profile_ids)} 个站点"],
+                "logs": [f"[{time.strftime('%H:%M:%S')}] Start batch benchmark ({len(profile_ids)} station(s))"],
                 "results": [],
                 "error": "",
             }
@@ -161,15 +217,16 @@ class BridgeAPI:
             proxy_mode = st.get("proxy_mode", "system")
             custom_proxy = st.get("custom_proxy", "")
             timeout_sec = float(st.get("timeout_sec", "90") or 90)
+            scoring_cfg = self.storage.get_scoring_config()
             preset = str(options.get("preset") or "custom")
             try:
                 for idx, pid in enumerate(profile_ids, start=1):
                     if self._bench_cancel.is_set():
-                        _append_log("用户已中止批量体检任务。")
+                        _append_log("Benchmark batch aborted by user.")
                         break
                     prof = self.storage.get_profile_with_secret(int(pid))
                     if not prof:
-                        _append_log(f"跳过不存在的站点 ID={pid}")
+                        _append_log(f"Skip missing station ID={pid}")
                         continue
                     with self._lock:
                         self._bench_state["current_name"] = prof["name"]
@@ -181,11 +238,12 @@ class BridgeAPI:
                         timeout_sec=timeout_sec,
                         log=_append_log,
                         cancel_event=self._bench_cancel,
+                        scoring_config=scoring_cfg,
                     )
                     if self._bench_cancel.is_set():
                         with self._lock:
                             self._bench_state["cancelled"] = True
-                        _append_log(f"站点 [{prof['name']}] 在运行中途被中止，未写入残缺记录。")
+                        _append_log(f"Station [{prof['name']}] cancelled mid-flight; partial run discarded.")
                         break
                     run_id = self.storage.save_run(
                         batch_id=batch_id,
@@ -214,11 +272,11 @@ class BridgeAPI:
                     with self._lock:
                         self._bench_state["results"].append(record)
                         self._bench_state["progress"] = idx
-                _append_log("全部站点体检已完成，结果已写入本地 SQLite。")
+                _append_log("All stations completed and persisted to local SQLite.")
             except Exception as e:
                 with self._lock:
                     self._bench_state["error"] = str(e)
-                _append_log(f"运行异常: {e}")
+                _append_log(f"Runtime error: {e}")
             finally:
                 with self._lock:
                     self._bench_state["running"] = False
@@ -231,7 +289,7 @@ class BridgeAPI:
         self._bench_cancel.set()
         with self._lock:
             self._bench_state["cancelled"] = True
-            self._bench_state["logs"].append(f"[{time.strftime('%H:%M:%S')}] 收到中止指令，正在等待当前单次请求返回后安全停止...")
+            self._bench_state["logs"].append(f"[{time.strftime('%H:%M:%S')}] Abort requested; stopping safely after in-flight call...")
         return {"ok": True}
 
     def get_benchmark_status(self) -> Dict[str, Any]:
@@ -244,21 +302,32 @@ class BridgeAPI:
                 results=list(self._bench_state["results"]),
             )
 
-    # ---------------- Blind Test ----------------
+    # ---------------- Blind Test & Custom Prompts ----------------
+
+    def save_custom_prompt(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            saved = self.storage.save_custom_prompt(payload)
+            return {"ok": True, "prompt": saved, "custom_prompts": self.storage.list_custom_prompts()}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def delete_custom_prompt(self, prompt_id: int) -> Dict[str, Any]:
+        self.storage.delete_custom_prompt(int(prompt_id))
+        return {"ok": True, "custom_prompts": self.storage.list_custom_prompts()}
 
     def start_blind_test(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
             if self._blind_state["running"]:
-                return {"ok": False, "error": "盲测任务正在运行"}
+                return {"ok": False, "error": "Blind comparison is already running"}
             left_id = int(payload.get("left_id") or 0)
             right_id = int(payload.get("right_id") or 0)
-            prompt_title = str(payload.get("prompt_title") or "自定义题目").strip()
+            prompt_title = str(payload.get("prompt_title") or "Custom Prompt").strip()
             prompt_text = str(payload.get("prompt_text") or "").strip()
             blind_mode = bool(payload.get("blind_mode", True))
             if not left_id or not right_id or not prompt_text:
-                return {"ok": False, "error": "请选择左右两个站点并填写测试题目"}
+                return {"ok": False, "error": "Select two stations and provide a prompt"}
             if left_id == right_id:
-                return {"ok": False, "error": "左右候选站点不能为同一站点，请选择两个不同站点对比"}
+                return {"ok": False, "error": "Station A and Station B must be different"}
             run_token = uuid.uuid4().hex[:8]
             self._blind_cancel.clear()
             self._blind_state = {"running": True, "cancelled": False, "run_token": run_token, "started_at": time.time(), "result": None, "error": ""}
@@ -268,7 +337,7 @@ class BridgeAPI:
                 p_left = self.storage.get_profile_with_secret(left_id)
                 p_right = self.storage.get_profile_with_secret(right_id)
                 if not p_left or not p_right:
-                    raise ValueError("所选站点不存在")
+                    raise ValueError("Selected station not found")
                 swapped = blind_mode and random.choice([True, False])
                 a_prof, b_prof = (p_right, p_left) if swapped else (p_left, p_right)
                 st = self.storage.get_settings()
@@ -336,9 +405,9 @@ class BridgeAPI:
 
     def vote_blind_winner(self, test_id: int, winner: str) -> Dict[str, Any]:
         self.storage.update_blind_winner(int(test_id), str(winner))
-        return {"ok": True, "blind_history": self.storage.list_blind_tests(limit=25)}
+        return {"ok": True, "blind_history": self.storage.list_blind_tests(limit=30)}
 
-    # ---------------- History & Export ----------------
+    # ---------------- History & Multi-Format Export ----------------
 
     def list_runs(self, profile_name: str = "") -> List[Dict[str, Any]]:
         return self.storage.list_runs(limit=80, profile_name=profile_name)
@@ -347,7 +416,7 @@ class BridgeAPI:
         self.storage.delete_run(int(run_id))
         return {"ok": True, "runs": self.storage.list_runs(limit=80)}
 
-    def export_markdown(self, run_ids: List[int]) -> Dict[str, Any]:
+    def export_runs(self, run_ids: List[int], fmt: str = "md", lang: str = "zh-CN") -> Dict[str, Any]:
         all_runs = self.storage.list_runs(limit=200)
         if run_ids:
             id_set = {int(x) for x in run_ids}
@@ -355,33 +424,141 @@ class BridgeAPI:
         else:
             chosen = all_runs[:20]
         if not chosen:
-            return {"ok": False, "error": "没有可导出的体检记录"}
-        md = export_runs_markdown(chosen)
-        default_name = f"relaybench_report_{time.strftime('%Y%m%d_%H%M%S')}.md"
-        if self._window:
+            return {"ok": False, "error": "No benchmark records to export"}
+
+        fmt_l = str(fmt or "md").lower()
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        if fmt_l == "csv":
+            content = export_runs_csv(chosen, lang=lang)
+            ext, ft = "csv", ("CSV Files (*.csv)", "All Files (*.*)")
+        elif fmt_l == "json":
+            content = export_runs_json(chosen)
+            ext, ft = "json", ("JSON Files (*.json)", "All Files (*.*)")
+        else:
+            content = export_runs_markdown(chosen, lang=lang)
+            ext, ft = "md", ("Markdown Files (*.md)", "All Files (*.*)")
+
+        default_name = f"relaybench_report_{stamp}.{ext}"
+        if self._window and self.runtime_mode == "desktop":
             try:
+                import webview
                 path = self._window.create_file_dialog(
                     webview.FileDialog.SAVE,
                     save_filename=default_name,
-                    file_types=("Markdown 文件 (*.md)", "所有文件 (*.*)"),
+                    file_types=ft,
                 )
                 if not path:
-                    return {"ok": False, "error": "已取消导出"}
+                    return {"ok": False, "error": "Cancelled"}
                 target = path[0] if isinstance(path, (list, tuple)) else path
-                Path(target).write_text(md, encoding="utf-8")
-                return {"ok": True, "path": str(target)}
+                Path(target).write_text(content, encoding="utf-8")
+                return {"ok": True, "path": str(target), "filename": default_name}
             except Exception as e:
                 return {"ok": False, "error": str(e)}
-        fallback = self.storage.data_dir / default_name
-        fallback.write_text(md, encoding="utf-8")
-        return {"ok": True, "path": str(fallback)}
+
+        # In --web mode or headless fallback, return content for direct browser download
+        return {"ok": True, "filename": default_name, "content": content, "path": ""}
+
+    def export_markdown(self, run_ids: List[int], lang: str = "zh-CN") -> Dict[str, Any]:
+        return self.export_runs(run_ids, fmt="md", lang=lang)
 
 
-def _detect_initial_bg(theme_mode: str) -> str:
+# Allowlisted RPC methods exposed in --web mode
+WEB_RPC_METHODS = {
+    "get_bootstrap",
+    "save_settings",
+    "list_profiles",
+    "save_profile",
+    "delete_profile",
+    "duplicate_profile",
+    "export_profiles_json",
+    "import_profiles_json",
+    "open_path",
+    "fetch_profile_models",
+    "start_benchmark",
+    "stop_benchmark",
+    "get_benchmark_status",
+    "save_custom_prompt",
+    "delete_custom_prompt",
+    "start_blind_test",
+    "stop_blind_test",
+    "get_blind_status",
+    "vote_blind_winner",
+    "list_runs",
+    "delete_run",
+    "export_runs",
+    "export_markdown",
+}
+
+
+def run_web_server(api: BridgeAPI, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
+    ui_dir = str(get_ui_dir())
+
+    class RelayHTTPHandler(SimpleHTTPRequestHandler):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, directory=ui_dir, **kwargs)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+        def _send_json(self, code: int, obj: Any) -> None:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/api/health":
+                self._send_json(200, {"ok": True, "mode": "web", "version": "1.2.0"})
+                return
+            if self.path == "/" or self.path.startswith("/?"):
+                self.path = "/index.html"
+            super().do_GET()
+
+        def do_POST(self) -> None:
+            if not self.path.startswith("/api/"):
+                self._send_json(404, {"ok": False, "error": "Not found"})
+                return
+            method = self.path[5:].split("?", 1)[0].strip()
+            if method not in WEB_RPC_METHODS:
+                self._send_json(403, {"ok": False, "error": f"Method not allowed: {method}"})
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                body = json.loads(raw_body.decode("utf-8"))
+                args = body.get("args", []) if isinstance(body, dict) else []
+                if not isinstance(args, list):
+                    args = [args]
+                fn = getattr(api, method)
+                result = fn(*args)
+                self._send_json(200, {"ok": True, "data": result})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": str(e)})
+
+    server = ThreadingHTTPServer((host, port), RelayHTTPHandler)
+    actual_port = server.server_address[1]
+    url = f"http://{host}:{actual_port}/"
+    print(f"RelayBench Web Server listening on {url} (Ctrl+C to stop)", flush=True)
+    if open_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+def _detect_initial_bg(theme_mode: str, theme_preset: str = "claude-braun") -> str:
+    if theme_preset == "obsidian-terminal":
+        return "#0B0D0F"
     if theme_mode == "dark":
         return "#141413"
     if theme_mode == "light":
-        return "#F5F3EE"
+        return "#FBF9F4" if theme_preset == "editorial-forest" else "#F5F3EE"
     if sys.platform == "win32":
         try:
             import winreg
@@ -397,21 +574,36 @@ def _detect_initial_bg(theme_mode: str) -> str:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="RelayBench — Local LLM API Relay Benchmark & Audit Instrument")
+    parser.add_argument("--web", action="store_true", help="Launch local HTTP web server mode instead of desktop WebView")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host for --web mode (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port for --web mode (default: 8765)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser in --web mode")
+    args, _ = parser.parse_known_args()
+
     storage = Storage()
-    api = BridgeAPI(storage)
+    if args.web:
+        api = BridgeAPI(storage, runtime_mode="web")
+        run_web_server(api, host=args.host, port=args.port, open_browser=not args.no_browser)
+        return
+
+    import webview
+
+    api = BridgeAPI(storage, runtime_mode="desktop")
     index_html = get_ui_dir() / "index.html"
-    theme_mode = storage.get_settings().get("theme_mode", "auto")
+    st = storage.get_settings()
     window = webview.create_window(
-        title="RelayBench — 本地 API 中转站体检台",
+        title="RelayBench — Local API Relay Benchmark & Audit Instrument",
         url=index_html.as_uri(),
         js_api=api,
-        width=1340,
-        height=860,
+        width=1360,
+        height=880,
         min_size=(1060, 680),
-        background_color=_detect_initial_bg(theme_mode),
+        background_color=_detect_initial_bg(st.get("theme_mode", "auto"), st.get("theme_preset", "claude-braun")),
     )
     api.attach_window(window)
-    webview.start(gui="edgechromium", debug=False)
+    gui_backend = "edgechromium" if sys.platform == "win32" else None
+    webview.start(gui=gui_backend, debug=False)
 
 
 if __name__ == "__main__":

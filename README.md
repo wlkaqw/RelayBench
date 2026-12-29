@@ -21,23 +21,26 @@ Cheap LLM API relays often look attractive on list price, yet silently degrade r
 - **Silent model downgrades or protocol spoofing** — endpoints claim flagship models while stripping reasoning chains, truncating long context, or mangling nested tool-calling JSON.
 - **No safe local workflow** — pasting live API keys into web testers is risky, and one-off CLI scripts make daytime vs. peak-hour comparison tedious.
 
-**RelayBench** runs 100% locally on Windows (Edge WebView2 + SQLite), encrypts every API key at rest via **Windows DPAPI**, measures multi-turn sticky cache curves, computes the **effective cost per 100M tokens after cache-drop penalties**, and includes a side-by-side blind A/B arena.
+**RelayBench** runs 100% locally on **Windows, macOS, and Linux** (native desktop WebView **or** `python app.py --web` browser mode + portable SQLite), encrypts API keys at rest via **Windows DPAPI**, supports **11 provider & local no-key templates** (OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, SiliconFlow, Groq, Together, Ollama, LM Studio, vLLM), includes **5 curated editorial themes + a custom theme engine**, instant **English / 简体中文** switching, and customizable workload weights & multi-currency FX.
 
 ---
 
 ## Screenshots
 
-### 1. Station & Model Library (Warm Paper Light Mode · 56px Rail)
+### 1. Station & Model Library — Tags, Local No-Key Endpoints & JSON Import/Export (Claude × Braun Light)
 ![RelayBench Profiles](docs/screenshots/01-profiles-light.png)
 
-### 2. Master-Detail Benchmark Workbench & Oscilloscope Cache Diagnostics
-![RelayBench Benchmark Workbench](docs/screenshots/02-bench-workbench-light.png)
+### 2. Master-Detail Benchmark Workbench & Oscilloscope Cache Diagnostics (Editorial Forest · English · USD FX)
+![RelayBench Benchmark Workbench](docs/screenshots/02-bench-workbench-en-forest.png)
 
-### 3. Side-by-Side Blind Arena (Charcoal Dark Mode)
-![RelayBench Blind Arena](docs/screenshots/03-blind-arena-dark.png)
+### 3. Side-by-Side Blind Arena & Personal Prompt Library (Obsidian Terminal · English)
+![RelayBench Blind Arena](docs/screenshots/03-blind-arena-en-obsidian.png)
 
-### 4. History KPI Band & Persistent Audit Inspector
+### 4. History KPI Band, Multi-Format Export & Persistent Audit Inspector (Claude × Braun Dark)
 ![RelayBench History Audit](docs/screenshots/04-history-audit-dark.png)
+
+### 5. 5-Theme Gallery, Custom Appearance Engine, Workload Weights & Multi-Currency FX (Nordic Slate)
+![RelayBench Settings & Themes](docs/screenshots/05-settings-themes-nordic.png)
 
 ---
 
@@ -45,37 +48,41 @@ Cheap LLM API relays often look attractive on list price, yet silently degrade r
 
 | Module | What It Tests & Delivers |
 |---|---|
-| **01 · Station & Model Library** | Four native protocols (`OpenAI Chat`, `OpenAI Responses`, `Anthropic Messages`, `Gemini Native`); one-click `/v1/models` fetch; Windows DPAPI key encryption (UI only shows masked tail); draft-mode station cloning; instant `System Proxy / Direct / Custom Proxy` switcher. |
-| **02 · Full Benchmark Console** | Pre-run token & cost estimator with high-spend guard; streaming TTFB & throughput (`t/s`); 3–7 turn sticky prompt-cache decay curve + **real effective cost per 100M tokens**; nested Tool Calling & concurrent stress test; anti-spoofing audit (protocol/ID check, reasoning integrity, strict JSON, system prompt adherence, logic traps); tiered needle-in-a-haystack (`16K / 32K / 64K / 128K`); 2-turn agentic tool loop; live safe abort. |
-| **03 · Side-by-Side Blind Arena** | 4 built-in high-signal engineering prompts + custom prompt input; blind mask randomly swaps A/B and hides provider names until vote; auto speed-delta badges; safe Markdown & code-block rendering; tie support and cumulative win-rate archive. |
-| **04 · History & Reports** | Portable local SQLite database (`data/relaybench.db`); top KPI summary strip; filter by station **or** model name; sortable columns with unified currency normalization (`USD × 7.2 → RMB`); structured diagnostic cards + raw JSON toggle; one-click Markdown report export. |
+| **01 · Stations & Models** | Four native protocols (`OpenAI Chat`, `OpenAI Responses`, `Anthropic Messages`, `Gemini Native`); **11 one-click provider & local templates** (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `DeepSeek`, `SiliconFlow`, `Groq`, `Together`, `Ollama`, `LM Studio`, `vLLM`); **local no-key endpoint support**; station **tags & tag filtering**; per-station **Custom Headers JSON & timeout overrides**; one-click `/v1/models` fetch; Windows DPAPI key encryption; **sanitized JSON batch import/export**. |
+| **02 · Benchmark Workbench** | Pre-run token & multi-currency cost estimator with high-spend guard; tag-based quick selection; streaming TTFB & throughput (`t/s`); 3–7 turn sticky prompt-cache decay curve + **real effective cost per 100M tokens**; nested Tool Calling & concurrent stress test; anti-spoofing audit; tiered needle-in-a-haystack (`16K / 32K / 64K / 128K`); 2-turn agentic tool loop; permanent right-hand **Oscilloscope Inspector** (`Oscilloscope / Live Log / Raw JSON`); live safe abort. |
+| **03 · Blind A/B Arena** | 4 native **bilingual (EN/ZH)** high-signal engineering prompts + **personal saved prompt library**; blind mask randomly swaps A/B and hides provider names until vote; auto speed-delta badges; safe Markdown & code-block rendering; tie support and cumulative win-rate archive. |
+| **04 · History & Audit Ledger** | Portable local SQLite database (`data/relaybench.db`); top KPI readout band with Cache Anomaly counter; filter by station **or** model name; keyboard-accessible column sorting with customizable **multi-currency FX (`RMB / USD / EUR / JPY`)**; permanent Audit Inspector; **multi-format export (`Markdown / CSV for Excel / JSON`)**. |
+| **05 · Themes & Personalization** | **5 curated editorial/instrument themes** (`Claude × Braun`, `Editorial Forest`, `Obsidian Terminal`, `Bauhaus Vermilion`, `Nordic Slate`) with Light/Dark/Auto modes + **Custom Theme Engine** (custom accent with auto-contrast ink, corner radius, density, font size, monospace stack, Theme JSON import/export); instant **`EN / 简体中文`** switching; **4 workload presets** (`Coding Agent`, `General Chat`, `Long-Context RAG`, `High-Throughput Batch`) + custom 6-dimension weights & 100M-token traffic mix. |
 
 ### Scoring & Effective Cost Methodology
 
-- **100-Point Score Breakdown**: Streaming Throughput `20` (≥ 35 t/s full) · Sticky Cache `25` (avg ≥ 80% `PASS`, 35–79% `FLAKY`, < 35% `NO_CACHE`) · Tool Calling `15` · Concurrency `15` · Anti-Spoofing & Logic `15` · Long-Context Recall `10`.
-- **Effective Cost per 100M Tokens**: Modeled on a typical coding-agent traffic mix (`2M` fresh input + `2M` output + `8M` cache write + `88M` reusable prefix context). Any measured cache-miss fraction falls back to full input pricing, exposing relays that advertise low unit rates but constantly drop cache.
+- **Customizable 100-Point Score Breakdown** (default Coding Agent preset): Streaming Throughput `20` · Sticky Cache `25` (`≥ 80% PASS`, `35–79% FLAKY`, `< 35% NO_CACHE`) · Tool Calling `15` · Concurrency `15` · Anti-Spoofing & Logic `15` · Long-Context Recall `10`. Customize all 6 weights anytime in **05 · Themes & Personalization**.
+- **Effective Cost per 100M Tokens**: Default Coding Agent traffic mix (`2M` fresh input + `2M` output + `8M` cache write + `88M` reusable prefix context) — customizable per workload (`General Chat`, `Long-Context RAG`, `High-Throughput Batch`, or custom ratios) and unified into `RMB / USD / EUR / JPY` using editable FX rates.
 
 ---
 
 ## Quick Start
 
-### Option A: Download Standalone Executable (Recommended)
+### Option A: Download Standalone Windows `.exe` (Recommended)
 
 1. Go to [**Releases**](https://github.com/wlkaqw/RelayBench/releases/latest) and download `RelayBench.exe`.
 2. Double-click `RelayBench.exe` on Windows 10/11 (uses built-in Microsoft Edge WebView2; no Python required).
-3. Data is stored portably alongside the executable in `data/relaybench.db` (falls back to `%APPDATA%\RelayBench\relaybench.db` if the folder is read-only).
+3. Data is stored portably alongside the executable in `data/relaybench.db` (falls back to OS user data directory if read-only).
 
-### Option B: Run from Source
+### Option B: Run from Source (Windows / macOS / Linux)
 
-Requires **Python 3.10+** on Windows:
+Requires **Python 3.10+**:
 
-```powershell
+```bash
 git clone https://github.com/wlkaqw/RelayBench.git
 cd RelayBench
 pip install -r requirements.txt
 
-# Launch desktop app
+# Launch native desktop app (Windows WebView2 / macOS Cocoa / Linux GTK)
 python app.py
+
+# Or launch Cross-Platform Browser Web Mode (works on macOS / Linux / SSH / any browser)
+python app.py --web --port 8765
 ```
 
 ### Build Standalone `.exe`
@@ -98,7 +105,7 @@ pip install pyinstaller
 
 ## Keyboard Shortcuts
 
-- `Ctrl + 1..4` — Switch between the 4 main views
+- `Ctrl + 1..5` — Switch between the 5 main views (`Profiles / Bench / Blind / History / Settings`)
 - `Ctrl + Enter` — Submit active drawer form or trigger Blind Arena comparison
 - `Esc` — Close slide-over editor drawer or diagnostic detail panel
 

@@ -49,13 +49,15 @@ def _make_haystack_by_tokens(needle: str, target_k_tokens: int) -> str:
 
 
 def _compute_effective_100m_cost(
-    profile: Dict[str, Any], measured_cache_ratio: Optional[float]
+    profile: Dict[str, Any],
+    measured_cache_ratio: Optional[float],
+    traffic_mix: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
-    按重度编码 Agent 1 亿 (100M) token 模型计算实付成本：
-    基础组成：新输入 2M + 输出 2M + 缓存写 8M + 可复用上下文 88M。
-    - 理想成本：88M 全部按缓存读计费；
-    - 实测折算成本：88M 中按实测粘滞命中率走缓存读，未命中部分回落按普通输入计费！
+    按自定义或默认 1 亿 (100M) Token 流量配比计算实付成本：
+    默认编码 Agent 配比：新输入 2M + 输出 2M + 缓存写 8M + 可复用上下文 88M。
+    - 理想成本：可复用上下文全部按缓存读计费；
+    - 实测折算成本：可复用上下文按实测粘滞命中率走缓存读，掉缓存部分回落按普通输入计费。
     """
     p_in = float(profile.get("price_in") or 0.0)
     p_out = float(profile.get("price_out") or 0.0)
@@ -65,21 +67,38 @@ def _compute_effective_100m_cost(
         return {"has_price": False, "ideal_100m": None, "effective_100m": None, "currency": profile.get("currency", "RMB")}
 
     if p_cw <= 0:
-        p_cw = p_in * 1.25  # 未填缓存写价时按常见 1.25x 估算
+        p_cw = p_in * 1.25
     if p_cr <= 0:
         p_cr = p_in * 0.1
 
-    ideal = 2 * p_in + 2 * p_out + 8 * p_cw + 88 * p_cr
+    mix = traffic_mix or {}
+    m_in = max(0.0, float(mix.get("fresh_in", 2.0)))
+    m_out = max(0.0, float(mix.get("output", 2.0)))
+    m_cw = max(0.0, float(mix.get("cache_write", 8.0)))
+    m_cr = max(0.0, float(mix.get("cache_reusable", 88.0)))
+    total_m = m_in + m_out + m_cw + m_cr
+    if total_m <= 0:
+        m_in, m_out, m_cw, m_cr, total_m = 2.0, 2.0, 8.0, 88.0, 100.0
+    scale = 100.0 / total_m
+    m_in, m_out, m_cw, m_cr = m_in * scale, m_out * scale, m_cw * scale, m_cr * scale
+
+    ideal = m_in * p_in + m_out * p_out + m_cw * p_cw + m_cr * p_cr
     hit = 0.0 if measured_cache_ratio is None else max(0.0, min(1.0, measured_cache_ratio / 100.0))
-    eff_cached = 88 * hit
-    eff_miss = 88 * (1.0 - hit)
-    effective = (2 + eff_miss) * p_in + 2 * p_out + 8 * p_cw + eff_cached * p_cr
+    eff_cached = m_cr * hit
+    eff_miss = m_cr * (1.0 - hit)
+    effective = (m_in + eff_miss) * p_in + m_out * p_out + m_cw * p_cw + eff_cached * p_cr
     return {
         "has_price": True,
         "ideal_100m": round(ideal, 2),
         "effective_100m": round(effective, 2),
         "assumed_hit_pct": round(hit * 100, 1),
         "currency": profile.get("currency", "RMB"),
+        "traffic_mix": {
+            "fresh_in": round(m_in, 1),
+            "output": round(m_out, 1),
+            "cache_write": round(m_cw, 1),
+            "cache_reusable": round(m_cr, 1),
+        },
     }
 
 
@@ -165,6 +184,7 @@ def run_benchmark(
     timeout_sec: float = 90.0,
     log: Optional[LogFn] = None,
     cancel_event: Optional[threading.Event] = None,
+    scoring_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     def emit(msg: str) -> None:
         if log:
@@ -178,8 +198,10 @@ def run_benchmark(
     api_key = profile["api_key"]
     model = profile["model"]
     name = profile["name"]
+    extra_headers = profile.get("custom_headers") or None
+    eff_timeout = float(profile.get("timeout_override") or 0.0) or float(timeout_sec)
 
-    emit(f"▶ 开始体检 [{name}] ({protocol} / {model})")
+    emit(f"▶ 开始体检 [{name}] ({protocol} / {model} | timeout={eff_timeout:.0f}s)")
     details: Dict[str, Any] = {}
     summary: Dict[str, Any] = {
         "ttfb": None,
@@ -203,7 +225,7 @@ def run_benchmark(
         "overall_score": 0,
     }
 
-    with make_httpx_client(proxy_mode, custom_proxy, timeout_sec) as client:
+    with make_httpx_client(proxy_mode, custom_proxy, eff_timeout) as client:
         # ------------------------------------------------------------------
         # 1A. 流式 TTFB & 吞吐速度
         # ------------------------------------------------------------------
@@ -217,6 +239,7 @@ def run_benchmark(
                 model,
                 messages=[{"role": "user", "content": "用中文写一段约 180 字的快速排序核心思想解释，不要用列表或标题。"}],
                 max_tokens=360,
+                extra_headers=extra_headers,
             )
             details["speed"] = sp
             if sp["ok"]:
@@ -253,6 +276,7 @@ def run_benchmark(
                     max_tokens=24,
                     cache_system=True,
                     prompt_cache_key=f"rb-sticky-{seed}",
+                    extra_headers=extra_headers,
                 )
                 if r["ok"]:
                     tot_in = r["input_tokens"] or 1
@@ -311,6 +335,7 @@ def run_benchmark(
                 max_tokens=300,
                 tools=_build_tool_defs(protocol),
                 force_tool_name="run_sql_check",
+                extra_headers=extra_headers,
             )
             matched = False
             args_got = None
@@ -341,7 +366,7 @@ def run_benchmark(
             emit(f"  [并发] 发起 {conc} 路并发稳定性压测...")
 
             def _ping(i: int) -> Dict[str, Any]:
-                with make_httpx_client(proxy_mode, custom_proxy, timeout_sec) as c2:
+                with make_httpx_client(proxy_mode, custom_proxy, eff_timeout) as c2:
                     return call_json(
                         c2,
                         protocol,
@@ -350,6 +375,7 @@ def run_benchmark(
                         model,
                         messages=[{"role": "user", "content": f"Reply with {i} only."}],
                         max_tokens=20,
+                        extra_headers=extra_headers,
                     )
 
             ok_cnt = 0
@@ -402,6 +428,7 @@ def run_benchmark(
                 model,
                 messages=[{"role": "user", "content": json_prompt}],
                 max_tokens=160,
+                extra_headers=extra_headers,
             )
             json_ok = False
             parsed_j = None
@@ -434,6 +461,7 @@ def run_benchmark(
                 system="严格遵守：无论用户问什么，你的回复只能包含两行纯文本，且每一行都必须以 [SIG:77] 结尾。",
                 messages=[{"role": "user", "content": "用两句话介绍 TCP 和 UDP 的区别。"}],
                 max_tokens=200,
+                extra_headers=extra_headers,
             )
             inj_ok = False
             if inj_r["ok"]:
@@ -453,8 +481,8 @@ def run_benchmark(
                 "一个 3x3 网格从左上角 (0,0) 走到右下角 (2,2)，每次只能向右或向下走一步，"
                 "但中心格 (1,1) 是障碍物不可经过。共有多少条不同路径？只输出一个整数。"
             )
-            l1 = call_json(client, protocol, base_url, api_key, model, messages=[{"role": "user", "content": logic_q1}], max_tokens=260)
-            l2 = call_json(client, protocol, base_url, api_key, model, messages=[{"role": "user", "content": logic_q2}], max_tokens=260)
+            l1 = call_json(client, protocol, base_url, api_key, model, messages=[{"role": "user", "content": logic_q1}], max_tokens=260, extra_headers=extra_headers)
+            l2 = call_json(client, protocol, base_url, api_key, model, messages=[{"role": "user", "content": logic_q2}], max_tokens=260, extra_headers=extra_headers)
             p1 = l1["ok"] and ("[2, 3, 4]" in l1["text"] or "[2,3,4]" in l1["text"].replace(" ", ""))
             p2 = l2["ok"] and ("2" in l2["text"].strip() and "6" not in l2["text"].strip())
             score_l = int(p1) + int(p2)
@@ -495,6 +523,7 @@ def run_benchmark(
                     model,
                     messages=[{"role": "user", "content": hay + "\n\n请只输出上面日志中 RELEASE_CODENAME 的值："}],
                     max_tokens=40,
+                    extra_headers=extra_headers,
                 )
                 matched = nr["ok"] and (needle in nr["text"])
                 if matched:
@@ -538,6 +567,7 @@ def run_benchmark(
                 max_tokens=200,
                 tools=_build_agentic_tool_defs(protocol),
                 force_tool_name="read_config",
+                extra_headers=extra_headers,
             )
             loop_ok = False
             t2_ans = ""
@@ -587,6 +617,7 @@ def run_benchmark(
                     messages=msgs2,
                     max_tokens=120,
                     tools=_build_agentic_tool_defs(protocol),
+                    extra_headers=extra_headers,
                 )
                 if a2["ok"]:
                     t2_ans = a2["text"].strip()
@@ -601,36 +632,50 @@ def run_benchmark(
             emit(f"    Agentic 闭环: {summary['agentic_status']} | 输出={t2_ans[:60] or t2_err[:80]}")
 
     # ------------------------------------------------------------------
-    # 综合成本折算与总分（0~100）
+    # 综合成本折算与动态权重总分（0~100）
     # ------------------------------------------------------------------
-    summary["cost_estimate"] = _compute_effective_100m_cost(profile, summary["cache_avg_hit"])
+    sc = scoring_config or {}
+    weights = sc.get("weights") or {}
+    w_speed = max(0, int(weights.get("speed", 20)))
+    w_cache = max(0, int(weights.get("cache", 25)))
+    w_tool = max(0, int(weights.get("tool", 15)))
+    w_conc = max(0, int(weights.get("concurrency", 15)))
+    w_audit = max(0, int(weights.get("audit", 15)))
+    w_needle = max(0, int(weights.get("needle", 10)))
 
-    score = 0
-    max_score = 0
-    if summary["ttfb"] is not None:
-        max_score += 20
-        score += 20 if summary["tps"] >= 35 else (14 if summary["tps"] >= 20 else 8)
-    if summary["cache_status"] != "SKIP":
-        max_score += 25
-        score += 25 if summary["cache_status"] == "PASS" else (15 if summary["cache_status"] == "FLAKY" else 0)
-    if summary["tool_status"] != "SKIP":
-        max_score += 15
-        score += 15 if summary["tool_status"] == "PASS" else 0
-    if summary["concurrency_status"] != "SKIP":
-        max_score += 15
+    summary["cost_estimate"] = _compute_effective_100m_cost(
+        profile, summary["cache_avg_hit"], traffic_mix=sc.get("traffic_mix")
+    )
+    summary["workload_preset"] = sc.get("workload_preset", "coding_agent")
+
+    score = 0.0
+    max_score = 0.0
+    if summary["ttfb"] is not None and w_speed > 0:
+        max_score += w_speed
+        ratio = 1.0 if summary["tps"] >= 35 else (0.7 if summary["tps"] >= 20 else 0.4)
+        score += w_speed * ratio
+    if summary["cache_status"] != "SKIP" and w_cache > 0:
+        max_score += w_cache
+        ratio = 1.0 if summary["cache_status"] == "PASS" else (0.6 if summary["cache_status"] == "FLAKY" else 0.0)
+        score += w_cache * ratio
+    if summary["tool_status"] != "SKIP" and w_tool > 0:
+        max_score += w_tool
+        if summary["tool_status"] == "PASS":
+            score += w_tool
+    if summary["concurrency_status"] != "SKIP" and w_conc > 0:
+        max_score += w_conc
         c_info = details.get("concurrency") or {}
         if c_info.get("total"):
-            score += int(15 * (c_info.get("ok", 0) / c_info["total"]))
-    if summary["spoof_status"] != "SKIP":
-        max_score += 15
-        score += 7 if summary["spoof_status"] == "PASS" else 2
-        if summary["logic_status"] == "2/2":
-            score += 8
-        elif summary["logic_status"] == "1/2":
-            score += 4
-    if summary["needle_status"] != "SKIP":
-        max_score += 10
-        score += 10 if (summary["needle_max_k"] or 0) >= 32 else (5 if (summary["needle_max_k"] or 0) >= 16 else 0)
+            score += w_conc * (c_info.get("ok", 0) / c_info["total"])
+    if summary["spoof_status"] != "SKIP" and w_audit > 0:
+        max_score += w_audit
+        spoof_part = 0.47 if summary["spoof_status"] == "PASS" else 0.13
+        logic_part = 0.53 if summary["logic_status"] == "2/2" else (0.27 if summary["logic_status"] == "1/2" else 0.0)
+        score += w_audit * (spoof_part + logic_part)
+    if summary["needle_status"] != "SKIP" and w_needle > 0:
+        max_score += w_needle
+        ratio = 1.0 if (summary["needle_max_k"] or 0) >= 32 else (0.5 if (summary["needle_max_k"] or 0) >= 16 else 0.0)
+        score += w_needle * ratio
 
     summary["overall_score"] = round(score / max_score * 100) if max_score > 0 else 0
     emit(f"■ 完成 [{name}] | 综合评分 {summary['overall_score']}/100")

@@ -85,12 +85,17 @@ def fetch_models(
     proxy_mode: str = "system",
     custom_proxy: str = "",
     timeout_sec: float = 25.0,
+    extra_headers: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     with make_httpx_client(proxy_mode, custom_proxy, timeout_sec) as client:
         try:
             if protocol == "gemini":
-                url = join_gemini(base_url, f"/v1beta/models?key={api_key}")
-                resp = client.get(url, headers={"User-Agent": "RelayBench/1.0"})
+                qs = f"?key={api_key}" if api_key else ""
+                url = join_gemini(base_url, f"/v1beta/models{qs}")
+                headers = {"User-Agent": "RelayBench/1.2"}
+                if extra_headers:
+                    headers.update(extra_headers)
+                resp = client.get(url, headers=headers)
                 if resp.status_code != 200:
                     return {
                         "ok": False,
@@ -106,13 +111,16 @@ def fetch_models(
                 return {"ok": True, "models": sorted(set(models)), "error": ""}
 
             url = join_v1(base_url, "/v1/models")
-            headers = {"User-Agent": "RelayBench/1.0"}
+            headers = {"User-Agent": "RelayBench/1.2"}
             if protocol == "anthropic":
-                headers["x-api-key"] = api_key
                 headers["anthropic-version"] = "2023-06-01"
+                if api_key:
+                    headers["x-api-key"] = api_key
+                    headers["Authorization"] = f"Bearer {api_key}"
+            elif api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
-            else:
-                headers["Authorization"] = f"Bearer {api_key}"
+            if extra_headers:
+                headers.update(extra_headers)
 
             resp = client.get(url, headers=headers)
             if resp.status_code != 200:
@@ -147,15 +155,19 @@ def build_request(
     force_tool_name: str = "",
     json_schema: Optional[Dict[str, Any]] = None,
     stream: bool = False,
+    extra_headers: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, Dict[str, str], Dict[str, Any]]:
     if protocol == "anthropic":
         url = join_v1(base_url, "/v1/messages")
         headers = {
             "Content-Type": "application/json",
-            "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
-            "User-Agent": "claude-cli/2.0 RelayBench/1.0",
+            "User-Agent": "claude-cli/2.0 RelayBench/1.2",
         }
+        if api_key:
+            headers["x-api-key"] = api_key
+        if extra_headers:
+            headers.update(extra_headers)
         payload: Dict[str, Any] = {
             "model": model,
             "max_tokens": max_tokens,
@@ -184,9 +196,12 @@ def build_request(
         url = join_v1(base_url, "/v1/responses")
         headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-            "User-Agent": "codex-cli/1.0 RelayBench/1.0",
+            "User-Agent": "codex-cli/1.0 RelayBench/1.2",
         }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        if extra_headers:
+            headers.update(extra_headers)
         payload = {
             "model": model,
             "max_output_tokens": max(max_tokens, 32),
@@ -214,12 +229,17 @@ def build_request(
         return url, headers, payload
 
     if protocol == "gemini":
-        action = "streamGenerateContent?alt=sse&" if stream else "generateContent?"
-        url = join_gemini(base_url, f"/v1beta/models/{model}:{action}key={api_key}")
+        if stream:
+            action = f"streamGenerateContent?alt=sse&key={api_key}" if api_key else "streamGenerateContent?alt=sse"
+        else:
+            action = f"generateContent?key={api_key}" if api_key else "generateContent"
+        url = join_gemini(base_url, f"/v1beta/models/{model}:{action}")
         headers = {
             "Content-Type": "application/json",
-            "User-Agent": "RelayBench/1.0",
+            "User-Agent": "RelayBench/1.2",
         }
+        if extra_headers:
+            headers.update(extra_headers)
         contents = []
         for m in messages:
             role = "model" if m.get("role") == "assistant" else "user"
@@ -249,9 +269,12 @@ def build_request(
     url = join_v1(base_url, "/v1/chat/completions")
     headers = {
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}",
-        "User-Agent": "RelayBench/1.0",
+        "User-Agent": "RelayBench/1.2",
     }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if extra_headers:
+        headers.update(extra_headers)
     full_msgs = []
     if system:
         full_msgs.append({"role": "system", "content": system})
