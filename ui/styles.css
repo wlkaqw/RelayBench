@@ -686,3 +686,58 @@ button { font-family: var(--sans); }
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==================== v1.4.0: Price Helper, Trend SVG, Diff, Watch & Modals ==================== */
+
+.price-helper-strip {
+  display: flex; align-items: center; gap: 6px; padding: 7px 9px;
+  background: var(--surface-subtle); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.price-helper-strip select { flex: 1; min-width: 0; }
+.price-helper-strip .mini-num { width: 54px; }
+
+.trend-panel, .diff-panel {
+  border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius);
+  padding: 14px 16px; margin-top: 12px;
+}
+.trend-svg-wrap { width: 100%; overflow-x: auto; margin-top: 10px; }
+.trend-svg { width: 100%; height: auto; display: block; }
+
+.diff-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+}
+.diff-card {
+  border: 1px solid var(--line); background: var(--bg); padding: 10px 12px; border-radius: var(--radius);
+}
+.diff-card-lbl { font-size: 11px; color: var(--ink-muted); font-family: var(--mono); text-transform: uppercase; }
+.diff-card-vals { display: flex; align-items: baseline; justify-content: space-between; margin-top: 6px; font-family: var(--mono); font-size: 14px; font-weight: 700; }
+.diff-delta { font-size: 12px; font-family: var(--mono); font-weight: 700; margin-top: 4px; }
+.diff-delta.pos { color: var(--pass); }
+.diff-delta.neg { color: var(--fail); }
+.diff-delta.neu { color: var(--ink-muted); }
+
+.watch-card {
+  border: 1px solid var(--line); background: var(--surface); padding: 14px 16px; border-radius: var(--radius);
+}
+.code-copy-box {
+  border: 1px solid var(--line); background: var(--bg); padding: 8px 10px; border-radius: var(--radius);
+}
+.code-copy-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; font-size: 11px; color: var(--ink-muted); }
+.code-copy-box code { display: block; font-size: 12px; word-break: break-all; color: var(--ink); }
+
+.modal-backdrop {
+  position: fixed; inset: 0; background: rgba(10, 10, 10, 0.45); z-index: 90;
+}
+.modal-box {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(560px, 92vw); max-height: 84vh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.3); z-index: 95;
+}
+.modal-body { padding: 14px 16px 16px; }
+.detect-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; }
+.detect-item {
+  display: flex; align-items: flex-start; gap: 10px; padding: 9px 11px;
+  border: 1px solid var(--line); background: var(--bg); border-radius: var(--radius); cursor: pointer;
+}
+.detect-item:hover { border-color: var(--accent); }

@@ -45,6 +45,9 @@ const STATE = {
   cmdOpen: false,
   cmdItems: [],
   cmdActiveIdx: 0,
+  historyMode: "ledger",
+  configModalProfileId: null,
+  configModalTarget: "claude_code",
 };
 
 const PROTO_LABELS = {
@@ -289,6 +292,10 @@ function buildCommandItems() {
     { id: "v:history", cat: "VIEW", label: `04 · ${t("view_history")}`, run: () => switchView("history") },
     { id: "v:settings", cat: "VIEW", label: `05 · ${t("view_settings")}`, run: () => switchView("settings") },
     { id: "a:new", cat: "ACTION", label: isEn ? "New Station (+ New)" : "新建站点 (+ 新建)", run: () => { switchView("profiles"); resetProfileForm(); openEditorDrawer("new"); } },
+    { id: "a:ping_all", cat: "ACTION", label: isEn ? "⚡ Ping All Stations" : "⚡ 全站并发探活 (Ping All)", run: () => { switchView("profiles"); pingAllStations(); } },
+    { id: "a:detect", cat: "ACTION", label: isEn ? "Auto-Detect Local Configs (Claude / Codex / .env)" : "探测本机配置 (Claude Code / Codex / .env)", run: () => { switchView("profiles"); openDetectModal(); } },
+    { id: "a:trend", cat: "VIEW", label: isEn ? "History Trend Chart (Day vs Peak)" : "历史趋势图（白天 vs 晚高峰）", run: () => { switchView("history"); setHistoryMode("trend"); } },
+    { id: "a:png", cat: "ACTION", label: isEn ? "Export 2x Scorecard PNG" : "导出 2x 高清战报图 PNG", run: () => exportScorecardPng(STATE.benchResults.length ? STATE.benchResults : STATE.runs.slice(0, 6)) },
     { id: "a:lang", cat: "ACTION", label: isEn ? "Switch Language → 简体中文" : "切换语言 → English", run: () => switchLanguage(STATE.lang === "zh-CN" ? "en" : "zh-CN") },
     { id: "a:light", cat: "MODE", label: isEn ? "Switch to Light Mode" : "切换为浅色模式", run: () => { STATE.themeMode = "light"; persistThemeState(); } },
     { id: "a:dark", cat: "MODE", label: isEn ? "Switch to Dark Mode" : "切换为深色模式", run: () => { STATE.themeMode = "dark"; persistThemeState(); } },
@@ -758,6 +765,7 @@ function renderProfiles() {
           <td class="num">
             <div class="row-actions-reveal">
               ${pingBtnHtml}
+              <button type="button" class="btn-link" data-action="config" data-id="${p.id}">${esc(t("btn_config_snip"))}</button>
               <button type="button" class="btn-link" data-action="edit" data-id="${p.id}">${esc(t("btn_edit"))}</button>
               <button type="button" class="btn-link" data-action="clone" data-id="${p.id}">${esc(t("btn_clone"))}</button>
               <button type="button" class="btn-danger-link" data-action="delete" data-id="${p.id}">${esc(t("btn_delete"))}</button>
@@ -832,7 +840,9 @@ function toggleConfigTray(forceCollapsed) {
 function readBenchOptions() {
   return {
     preset: STATE.preset,
+    lang: STATE.lang,
     core_speed: document.getElementById("optSpeed").checked,
+    speed_samples: Number(document.getElementById("optSpeedSamples")?.value || 1),
     core_cache: document.getElementById("optCache").checked,
     cache_rounds: Number(document.getElementById("optCacheRounds").value || 3),
     core_tool: document.getElementById("optTool").checked,
@@ -840,6 +850,7 @@ function readBenchOptions() {
     concurrency: Number(document.getElementById("optConcNum").value || 5),
     audit_pack: document.getElementById("optAudit").checked,
     agentic_loop: document.getElementById("optAgentic").checked,
+    parallel_stations: Boolean(document.getElementById("optParallelStations")?.checked),
     needle_tiers: [...document.querySelectorAll(".needle-chk:checked")].map((c) => Number(c.value)),
   };
 }
@@ -940,6 +951,7 @@ function applyPreset(preset) {
   const toggleBtn = document.getElementById("toggleModulesBtn");
   if (preset === "quick") {
     document.getElementById("optSpeed").checked = true;
+    if (document.getElementById("optSpeedSamples")) document.getElementById("optSpeedSamples").value = 1;
     document.getElementById("optCache").checked = true;
     document.getElementById("optCacheRounds").value = 3;
     document.getElementById("optTool").checked = true;
@@ -951,6 +963,7 @@ function applyPreset(preset) {
     panel.classList.add("hidden"); compact.classList.remove("hidden"); toggleBtn.textContent = t("btn_expand_mod");
   } else if (preset === "deep") {
     document.getElementById("optSpeed").checked = true;
+    if (document.getElementById("optSpeedSamples")) document.getElementById("optSpeedSamples").value = 3;
     document.getElementById("optCache").checked = true;
     document.getElementById("optCacheRounds").value = 5;
     document.getElementById("optTool").checked = true;
@@ -1000,14 +1013,17 @@ function renderBenchResults(results) {
   STATE.benchResults = results || [];
   const tbody = document.getElementById("benchResultsBody");
   const exportBtn = document.getElementById("exportCurrentBtn");
+  const pngBtn = document.getElementById("benchScorecardBtn");
   if (!STATE.benchResults.length) {
     tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${esc(t("empty_bench_results"))}</td></tr>`;
     exportBtn.disabled = true;
+    if (pngBtn) pngBtn.disabled = true;
     selectBenchRun(null, false);
     return;
   }
   STATE.currentBatchRunIds = STATE.benchResults.map((r) => r.id);
   exportBtn.disabled = false;
+  if (pngBtn) pngBtn.disabled = false;
   const bestScore = Math.max(...STATE.benchResults.map((r) => (r.summary || {}).overall_score || 0));
 
   if (!STATE.benchResults.some((x) => x.id === STATE.benchInspectingId)) {
@@ -1518,6 +1534,7 @@ function bindEvents() {
     if (!btn) return;
     const id = Number(btn.dataset.id);
     if (btn.dataset.action === "ping") quickPingStation(id, btn);
+    else if (btn.dataset.action === "config") openConfigModal(id);
     else if (btn.dataset.action === "edit") loadProfileIntoForm(id, false);
     else if (btn.dataset.action === "clone") loadProfileIntoForm(id, true);
     else if (btn.dataset.action === "delete") {
@@ -1803,8 +1820,336 @@ async function initApp() {
   STATE.blindHistory = data.blind_history || [];
 
   renderSettingsState();
+  initV140Features();
   applyLanguageUI(detectInitialLang(STATE.settings.language));
   applyPreset("quick");
+}
+
+// ==================== v1.4.0 Modules: Ping All, Pricing Helper, Config Export, Local Detect, Scorecard PNG, Trend SVG, Diff & Watch ====================
+
+async function pingAllStations() {
+  const btn = document.getElementById("pingAllBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "⚡ ..."; }
+  try {
+    const res = await callApi("quick_ping_all", null);
+    if (res && res.ok) {
+      for (const [pid, r] of Object.entries(res.results || {})) {
+        STATE.pingResults[Number(pid)] = r;
+      }
+      renderProfiles();
+      const vals = Object.values(res.results || {});
+      const okCnt = vals.filter((x) => x.ok).length;
+      showToast(STATE.lang === "en" ? `Pinged ${vals.length} stations (${okCnt} online)` : `已并发探活 ${vals.length} 个站点（${okCnt} 在线）`);
+    }
+  } catch (err) {
+    showToast(`Ping All failed: ${err}`, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = t("btn_ping_all"); }
+  }
+}
+
+function initPriceHelper() {
+  const sel = document.getElementById("pfPriceRefSelect");
+  if (!sel || !window.RB_PRICING) return;
+  sel.innerHTML = `<option value="">-- Official Ref --</option>` + window.RB_PRICING.catalog.map((c) =>
+    `<option value="${esc(c.id)}">${esc(c.label)} ($${c.in}/$${c.out})</option>`
+  ).join("");
+  document.getElementById("pfModel")?.addEventListener("input", (e) => {
+    const m = window.RB_PRICING.match(e.target.value);
+    if (m) sel.value = m.id;
+  });
+  document.getElementById("applyRefPriceBtn")?.addEventListener("click", () => {
+    const refId = sel.value || window.RB_PRICING.match(document.getElementById("pfModel").value)?.id;
+    const item = window.RB_PRICING.catalog.find((x) => x.id === refId);
+    if (!item) { showToast(STATE.lang === "en" ? "Select a reference model first" : "请先选择官方参考模型", true); return; }
+    const mult = Number(document.getElementById("pfPriceMult").value || 1);
+    const mode = document.getElementById("pfPriceModeSelect").value || "usd";
+    const fx = Number(STATE.fxRates.RMB || 7.2);
+    const res = window.RB_PRICING.calc(item, mult, mode, fx);
+    if (!res) return;
+    document.getElementById("pfCurrency").value = res.currency;
+    document.getElementById("pfPriceIn").value = res.price_in;
+    document.getElementById("pfPriceOut").value = res.price_out;
+    document.getElementById("pfPriceCR").value = res.price_cache_read;
+    document.getElementById("pfPriceCW").value = res.price_cache_write;
+    showToast(`${item.label} ×${mult} → ${res.currency}`);
+  });
+}
+
+async function openConfigModal(profileId) {
+  STATE.configModalProfileId = profileId;
+  STATE.configModalTarget = "claude_code";
+  const p = STATE.profiles.find((x) => x.id === profileId);
+  document.getElementById("configModalTitle").textContent = p ? `${p.name} · Config` : "Config";
+  document.getElementById("configIncludeSecretChk").checked = false;
+  document.querySelectorAll("#configTargetPills .pill-btn").forEach((b) => b.classList.toggle("active", b.dataset.target === "claude_code"));
+  document.getElementById("configModalBackdrop").classList.remove("hidden");
+  document.getElementById("configModal").classList.remove("hidden");
+  await refreshConfigSnippet();
+}
+
+async function refreshConfigSnippet() {
+  if (!STATE.configModalProfileId) return;
+  const inc = document.getElementById("configIncludeSecretChk").checked;
+  const res = await callApi("get_config_snippet", STATE.configModalProfileId, STATE.configModalTarget, inc);
+  if (res.ok) {
+    document.getElementById("configFilenameHint").textContent = res.filename;
+    document.getElementById("configSnippetPre").textContent = res.content;
+  } else {
+    showToast(res.error || "Failed", true);
+  }
+}
+
+function closeConfigModal() {
+  document.getElementById("configModalBackdrop").classList.add("hidden");
+  document.getElementById("configModal").classList.add("hidden");
+}
+
+async function openDetectModal() {
+  document.getElementById("detectModalBackdrop").classList.remove("hidden");
+  document.getElementById("detectModal").classList.remove("hidden");
+  const listEl = document.getElementById("detectCandidatesList");
+  const impBtn = document.getElementById("importDetectedBtn");
+  listEl.innerHTML = `<div class="muted mono">Scanning ~/.claude, ~/.codex, .env ...</div>`;
+  impBtn.disabled = true;
+  const res = await callApi("detect_local_configs");
+  const items = (res && res.candidates) || [];
+  if (!items.length) {
+    listEl.innerHTML = `<div class="muted">${STATE.lang === "en" ? "No local Claude Code / Codex / .env configs detected." : "未在本机检测到 Claude Code / Codex / .env 配置。"}</div>`;
+    return;
+  }
+  listEl.innerHTML = items.map((c) => `
+    <label class="detect-item">
+      <input type="checkbox" class="detect-chk" value="${c.index}" checked />
+      <div style="min-width:0;">
+        <strong>${esc(c.name)}</strong> <span class="tag tag-mute">${esc(PROTO_LABELS[c.protocol] || c.protocol)}</span>
+        <div class="sub-meta">${esc(c.source)} · ${esc(c.model)}</div>
+        <div class="sub-meta">${esc(c.base_url)} · Key: ${esc(c.api_key_masked)}</div>
+      </div>
+    </label>`).join("");
+  impBtn.disabled = false;
+}
+
+function closeDetectModal() {
+  document.getElementById("detectModalBackdrop").classList.add("hidden");
+  document.getElementById("detectModal").classList.add("hidden");
+}
+
+async function exportScorecardPng(runs) {
+  if (!runs || !runs.length) { showToast(STATE.lang === "en" ? "No runs to render" : "暂无可生成战报的记录", true); return; }
+  if (!window.RB_SCORECARD) return;
+  const th = window.RB_THEMES[STATE.themePreset];
+  const themeName = th ? (th.name[STATE.lang] || th.name["zh-CN"]) : STATE.themePreset;
+  const dataUrl = window.RB_SCORECARD.renderDataUrl(runs, {
+    lang: STATE.lang,
+    themeName,
+    fmtCost: (amt, cur) => fmtDisplayCost(amt, cur),
+  });
+  if (!dataUrl) return;
+  const fname = `relaybench_scorecard_${new Date().toISOString().slice(0, 10)}.png`;
+  if (STATE.runtimeMode === "desktop" && window.pywebview?.api?.save_scorecard_png) {
+    const res = await callApi("save_scorecard_png", dataUrl, fname);
+    if (res.ok && res.path) showToast(t("toast_exported", { name: res.path }), false, res.path);
+    else if (res.error && res.error !== "Cancelled") showToast(res.error, true);
+  } else {
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => a.remove(), 200);
+    showToast(t("toast_exported", { name: fname }));
+  }
+}
+
+function setHistoryMode(mode) {
+  STATE.historyMode = mode;
+  document.querySelectorAll("#historyModePills .pill-btn").forEach((b) => {
+    const active = b.dataset.hmode === mode;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  document.getElementById("historyLedgerSplit").classList.toggle("hidden", mode !== "ledger");
+  document.getElementById("historyTrendPanel").classList.toggle("hidden", mode !== "trend");
+  document.getElementById("historyDiffPanel").classList.toggle("hidden", mode !== "diff");
+  if (mode === "trend") renderHistoryTrend();
+  if (mode === "diff") renderHistoryDiff();
+}
+
+async function renderHistoryTrend() {
+  const sel = document.getElementById("trendStationSelect");
+  const wrap = document.getElementById("trendSvgWrap");
+  const meta = document.getElementById("trendMetaSummary");
+  const names = [...new Set(STATE.runs.map((r) => r.profile_name))];
+  if (!names.length) {
+    sel.innerHTML = `<option value="">-</option>`;
+    wrap.innerHTML = `<div class="empty-cell">${esc(t("empty_history"))}</div>`;
+    meta.textContent = "";
+    return;
+  }
+  const prev = sel.value;
+  sel.innerHTML = `<option value="">${STATE.lang === "en" ? "All Stations (Chronological)" : "全部站点（时间线）"}</option>` +
+    names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  if (prev && names.includes(prev)) sel.value = prev;
+
+  const res = await callApi("get_station_trend", null, sel.value || "", 30);
+  const pts = (res && res.points) || [];
+  if (!pts.length) { wrap.innerHTML = `<div class="empty-cell">No data</div>`; return; }
+
+  const W = 860, H = 250, padL = 44, padR = 46, padT = 24, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const xAt = (i) => pts.length === 1 ? padL + plotW / 2 : padL + (i / (pts.length - 1)) * plotW;
+  const yPct = (v) => padT + plotH - (Math.max(0, Math.min(100, Number(v) || 0)) / 100) * plotH;
+
+  const scorePts = pts.map((p, i) => `${xAt(i).toFixed(1)},${yPct(p.overall_score).toFixed(1)}`).join(" ");
+  const cachePts = pts.map((p, i) => `${xAt(i).toFixed(1)},${yPct(p.cache_avg_hit ?? 0).toFixed(1)}`).join(" ");
+
+  const gridLines = [0, 25, 50, 75, 100].map((v) => {
+    const y = yPct(v).toFixed(1);
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--line)" stroke-dasharray="3 3" />
+            <text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" fill="var(--ink-muted)" font-size="10" font-family="var(--mono)">${v}</text>`;
+  }).join("");
+
+  const dots = pts.map((p, i) => {
+    const x = xAt(i).toFixed(1);
+    const ys = yPct(p.overall_score).toFixed(1);
+    const yc = yPct(p.cache_avg_hit ?? 0).toFixed(1);
+    const lbl = fmtTime(p.created_at);
+    return `<circle cx="${x}" cy="${ys}" r="4" fill="var(--accent)"><title>${esc(p.profile_name)} (${lbl}) · Score ${p.overall_score} · TTFB ${fmtNum(p.ttfb, 2)}s · ${fmtNum(p.tps, 1)} t/s</title></circle>
+            <circle cx="${x}" cy="${yc}" r="3.5" fill="var(--pass)"><title>Cache ${fmtNum(p.cache_avg_hit, 0)}%</title></circle>
+            ${(i === 0 || i === pts.length - 1 || i % Math.max(1, Math.ceil(pts.length / 6)) === 0) ? `<text x="${x}" y="${H - 10}" text-anchor="middle" fill="var(--ink-muted)" font-size="10" font-family="var(--mono)">${lbl}</text>` : ""}`;
+  }).join("");
+
+  const avgScore = (pts.reduce((a, p) => a + (p.overall_score || 0), 0) / pts.length).toFixed(1);
+  const avgTtfb = (pts.reduce((a, p) => a + (p.ttfb || 0), 0) / pts.length).toFixed(2);
+  meta.textContent = `${pts.length} runs · Avg Score ${avgScore} · Avg TTFB ${avgTtfb}s`;
+
+  wrap.innerHTML = `
+    <svg class="trend-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Station Trend Chart">
+      ${gridLines}
+      <polyline fill="none" stroke="var(--pass)" stroke-width="2" stroke-dasharray="5 3" points="${cachePts}" />
+      <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${scorePts}" />
+      ${dots}
+      <g transform="translate(${padL}, 12)">
+        <rect x="0" y="-6" width="12" height="3" fill="var(--accent)" /><text x="16" y="-2" fill="var(--ink)" font-size="11" font-family="var(--mono)">Score (0-100)</text>
+        <rect x="120" y="-6" width="12" height="3" fill="var(--pass)" /><text x="136" y="-2" fill="var(--ink)" font-size="11" font-family="var(--mono)">Sticky Cache %</text>
+      </g>
+    </svg>`;
+}
+
+function renderHistoryDiff() {
+  const selA = document.getElementById("diffRunASelect");
+  const selB = document.getElementById("diffRunBSelect");
+  const body = document.getElementById("diffCompareBody");
+  if (STATE.runs.length < 2) {
+    body.innerHTML = `<div class="muted">${STATE.lang === "en" ? "Need at least 2 historical runs to compare." : "至少需要 2 条历史记录才能做 A/B Diff 对比。"}</div>`;
+    return;
+  }
+  const optsHtml = STATE.runs.map((r) => `<option value="${r.id}">#${r.id} · ${esc(r.profile_name)} (${esc(r.model)}) · ${fmtTime(r.created_at)}</option>`).join("");
+  if (!selA.options.length || selA.options.length !== STATE.runs.length) {
+    selA.innerHTML = optsHtml; selB.innerHTML = optsHtml;
+    selA.selectedIndex = 0; selB.selectedIndex = Math.min(1, STATE.runs.length - 1);
+  }
+  const rA = STATE.runs.find((x) => x.id === Number(selA.value)) || STATE.runs[0];
+  const rB = STATE.runs.find((x) => x.id === Number(selB.value)) || STATE.runs[1];
+  const sA = rA.summary || {}, sB = rB.summary || {};
+
+  const cards = [
+    { lbl: "Score", a: sA.overall_score ?? 0, b: sB.overall_score ?? 0, fmt: (v) => String(v), higherBetter: true },
+    { lbl: "TTFB (s)", a: sA.ttfb ?? 0, b: sB.ttfb ?? 0, fmt: (v) => fmtNum(v, 2) + "s", higherBetter: false },
+    { lbl: "Throughput (t/s)", a: sA.tps ?? 0, b: sB.tps ?? 0, fmt: (v) => fmtNum(v, 1), higherBetter: true },
+    { lbl: "Sticky Cache %", a: sA.cache_avg_hit ?? 0, b: sB.cache_avg_hit ?? 0, fmt: (v) => fmtNum(v, 1) + "%", higherBetter: true },
+  ];
+  body.innerHTML = cards.map((c) => {
+    const d = Number((c.a - c.b).toFixed(2));
+    const good = c.higherBetter ? d > 0 : d < 0;
+    const cls = d === 0 ? "neu" : (good ? "pos" : "neg");
+    const sign = d > 0 ? "+" : "";
+    return `<div class="diff-card">
+      <div class="diff-card-lbl">${esc(c.lbl)}</div>
+      <div class="diff-card-vals"><span>A: ${c.fmt(c.a)}</span><span class="muted">B: ${c.fmt(c.b)}</span></div>
+      <div class="diff-delta ${cls}">Δ ${sign}${d} (${d === 0 ? "=" : (good ? "A better" : "B better")})</div>
+    </div>`;
+  }).join("");
+}
+
+async function loadWatchStatus() {
+  try {
+    const ws = await callApi("get_watch_status");
+    if (!ws) return;
+    document.getElementById("watchEnabledChk").checked = Boolean(ws.enabled);
+    document.getElementById("watchIntervalSelect").value = String(ws.interval_hours || "4");
+    document.getElementById("watchTagInput").value = ws.tag || "";
+    document.getElementById("watchPresetSelect").value = ws.preset || "quick";
+    document.getElementById("watchStatusBadge").textContent = ws.running ? "Running..." : (ws.last_status || (ws.enabled ? "Armed" : "Off"));
+    document.getElementById("watchCliCmd").textContent = ws.cli_cmd || "";
+    document.getElementById("watchWinCmd").textContent = ws.win_task_cmd || "";
+    document.getElementById("watchCronCmd").textContent = ws.cron_cmd || "";
+  } catch {}
+}
+
+function initV140Features() {
+  initPriceHelper();
+  loadWatchStatus();
+
+  document.getElementById("pingAllBtn")?.addEventListener("click", pingAllStations);
+  document.getElementById("detectLocalBtn")?.addEventListener("click", openDetectModal);
+  document.getElementById("closeDetectModalBtn")?.addEventListener("click", closeDetectModal);
+  document.getElementById("detectModalBackdrop")?.addEventListener("click", closeDetectModal);
+  document.getElementById("importDetectedBtn")?.addEventListener("click", async () => {
+    const idxs = [...document.querySelectorAll(".detect-chk:checked")].map((c) => Number(c.value));
+    if (!idxs.length) return;
+    const res = await callApi("import_detected_configs", idxs);
+    if (res.ok) { STATE.profiles = res.profiles; renderProfiles(); closeDetectModal(); showToast(t("toast_imported_profiles", { n: res.imported })); }
+  });
+
+  document.getElementById("closeConfigModalBtn")?.addEventListener("click", closeConfigModal);
+  document.getElementById("configModalBackdrop")?.addEventListener("click", closeConfigModal);
+  document.getElementById("configTargetPills")?.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-target]"); if (!b) return;
+    STATE.configModalTarget = b.dataset.target;
+    document.querySelectorAll("#configTargetPills .pill-btn").forEach((x) => x.classList.toggle("active", x === b));
+    refreshConfigSnippet();
+  });
+  document.getElementById("configIncludeSecretChk")?.addEventListener("change", refreshConfigSnippet);
+  document.getElementById("copyConfigSnippetBtn")?.addEventListener("click", () => {
+    copyTextWithFeedback(document.getElementById("configSnippetPre").textContent || "");
+  });
+
+  document.getElementById("benchScorecardBtn")?.addEventListener("click", () => exportScorecardPng(STATE.benchResults));
+  document.getElementById("historyScorecardBtn")?.addEventListener("click", () => {
+    const checkedIds = new Set([...document.querySelectorAll(".hist-chk:checked")].map((c) => Number(c.value)));
+    const targets = checkedIds.size ? STATE.runs.filter((r) => checkedIds.has(r.id)) : STATE.runs.slice(0, 6);
+    exportScorecardPng(targets);
+  });
+
+  document.getElementById("historyModePills")?.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-hmode]"); if (b) setHistoryMode(b.dataset.hmode);
+  });
+  document.getElementById("trendStationSelect")?.addEventListener("change", renderHistoryTrend);
+  document.getElementById("diffRunASelect")?.addEventListener("change", renderHistoryDiff);
+  document.getElementById("diffRunBSelect")?.addEventListener("change", renderHistoryDiff);
+
+  document.getElementById("saveWatchBtn")?.addEventListener("click", async () => {
+    const res = await callApi("save_settings", {
+      watch_enabled: document.getElementById("watchEnabledChk").checked ? "1" : "0",
+      watch_interval_hours: document.getElementById("watchIntervalSelect").value,
+      watch_tag: document.getElementById("watchTagInput").value.trim(),
+      watch_preset: document.getElementById("watchPresetSelect").value,
+    });
+    if (res.ok) { STATE.settings = res.settings; await loadWatchStatus(); showToast(STATE.lang === "en" ? "Watch schedule saved" : "定时巡检已保存"); }
+  });
+  document.getElementById("triggerWatchNowBtn")?.addEventListener("click", async () => {
+    const res = await callApi("trigger_watch_now");
+    if (res.ok) { showToast(STATE.lang === "en" ? "Watch triggered in background" : "已在后台启动一次巡检"); setTimeout(loadWatchStatus, 1500); }
+    else showToast(res.error || "Busy", true);
+  });
+  document.querySelectorAll("[data-copy-el]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const el = document.getElementById(btn.dataset.copyEl);
+      if (el) copyTextWithFeedback(el.textContent || "");
+    });
+  });
 }
 
 window.addEventListener("pywebviewready", () => { initApp().catch((err) => showToast(`Bootstrap failed: ${err}`, true)); });

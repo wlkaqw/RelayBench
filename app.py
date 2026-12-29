@@ -6,6 +6,8 @@ RelayBench — 跨平台本地 API 中转站体检与审计桌面应用 / 浏览
 """
 
 import argparse
+import base64
+import concurrent.futures
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -20,6 +22,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.blind_test import BUILTIN_PROMPTS, BUILTIN_PROMPTS_BY_LANG, run_blind_comparison
+from core.cli import PRESET_OPTIONS, run_cli_bench
+from core.env_detect import build_config_snippet, scan_local_configs
 from core.exporter import export_runs_csv, export_runs_json, export_runs_markdown
 from core.protocols import fetch_models
 from core.storage import Storage, is_local_url, parse_custom_headers
@@ -40,6 +44,9 @@ class BridgeAPI:
         self._lock = threading.Lock()
         self._bench_cancel = threading.Event()
         self._blind_cancel = threading.Event()
+        self._detected_cache: List[Dict[str, Any]] = []
+        self._watch_stop = threading.Event()
+        self._watch_running = False
         self._bench_state: Dict[str, Any] = {
             "running": False,
             "cancelled": False,
@@ -63,6 +70,124 @@ class BridgeAPI:
 
     def attach_window(self, window: Any) -> None:
         self._window = window
+
+    def start_watch_daemon(self) -> None:
+        threading.Thread(target=self._watch_loop, daemon=True, name="RelayBenchWatch").start()
+
+    def _watch_loop(self) -> None:
+        while not self._watch_stop.wait(30.0):
+            try:
+                st = self.storage.get_settings()
+                if str(st.get("watch_enabled", "0")) != "1":
+                    continue
+                interval_h = max(0.5, float(st.get("watch_interval_hours", "4") or 4))
+                last_at = float(st.get("watch_last_run_at", "0") or 0)
+                if time.time() - last_at < interval_h * 3600.0:
+                    continue
+                with self._lock:
+                    if self._bench_state["running"] or self._watch_running:
+                        continue
+                self._run_scheduled_watch_once()
+            except Exception:
+                pass
+
+    def _run_scheduled_watch_once(self) -> Dict[str, Any]:
+        with self._lock:
+            if self._watch_running or self._bench_state["running"]:
+                return {"ok": False, "error": "Another benchmark is currently running"}
+            self._watch_running = True
+        try:
+            st = self.storage.get_settings()
+            tag_q = str(st.get("watch_tag") or "").strip().lower()
+            preset = str(st.get("watch_preset") or "quick")
+            opts = dict(PRESET_OPTIONS.get(preset, PRESET_OPTIONS["quick"]))
+            opts["lang"] = st.get("language") or "zh-CN"
+            profiles = self.storage.list_profiles()
+            targets = []
+            for p in profiles:
+                if p.get("key_status") == "placeholder":
+                    continue
+                if tag_q:
+                    tags = [x.strip().lower() for x in (p.get("tags") or "").split(",") if x.strip()]
+                    if tag_q not in tags:
+                        continue
+                targets.append(p)
+            if not targets:
+                status_msg = "Skipped: no matching ready stations"
+                self.storage.save_settings({"watch_last_run_at": str(int(time.time())), "watch_last_status": status_msg})
+                return {"ok": False, "error": status_msg}
+
+            proxy_mode = st.get("proxy_mode", "system")
+            custom_proxy = st.get("custom_proxy", "")
+            timeout_sec = float(st.get("timeout_sec", "90") or 90)
+            scoring_cfg = self.storage.get_scoring_config()
+            batch_id = f"watch-{uuid.uuid4().hex[:8]}"
+            ok_cnt = 0
+            for p_meta in targets:
+                prof = self.storage.get_profile_with_secret(int(p_meta["id"]))
+                if not prof:
+                    continue
+                out = run_benchmark(
+                    profile=prof,
+                    options=opts,
+                    proxy_mode=proxy_mode,
+                    custom_proxy=custom_proxy,
+                    timeout_sec=timeout_sec,
+                    scoring_config=scoring_cfg,
+                )
+                self.storage.save_run(
+                    batch_id=batch_id,
+                    profile_id=prof["id"],
+                    profile_name=prof["name"],
+                    protocol=prof["protocol"],
+                    model=prof["model"],
+                    preset=preset,
+                    proxy_mode=proxy_mode,
+                    summary=out["summary"],
+                    details=out["details"],
+                )
+                ok_cnt += 1
+            status_msg = f"OK ({ok_cnt} station(s) @ {time.strftime('%H:%M')})"
+            self.storage.save_settings({"watch_last_run_at": str(int(time.time())), "watch_last_status": status_msg})
+            return {"ok": True, "count": ok_cnt, "status": status_msg}
+        except Exception as e:
+            err_msg = f"Error: {str(e)[:80]}"
+            self.storage.save_settings({"watch_last_run_at": str(int(time.time())), "watch_last_status": err_msg})
+            return {"ok": False, "error": err_msg}
+        finally:
+            with self._lock:
+                self._watch_running = False
+
+    def trigger_watch_now(self) -> Dict[str, Any]:
+        with self._lock:
+            if self._watch_running or self._bench_state["running"]:
+                return {"ok": False, "error": "Benchmark already running"}
+        threading.Thread(target=self._run_scheduled_watch_once, daemon=True).start()
+        return {"ok": True}
+
+    def get_watch_status(self) -> Dict[str, Any]:
+        st = self.storage.get_settings()
+        is_frozen = getattr(sys, "frozen", False)
+        exe_cmd = f'"{sys.executable}"' if is_frozen else f'"{sys.executable}" "{Path(__file__).resolve()}"'
+        tag = str(st.get("watch_tag") or "").strip()
+        preset = str(st.get("watch_preset") or "quick")
+        interval_h = max(1, int(float(st.get("watch_interval_hours", "4") or 4)))
+        tag_arg = f' --tag "{tag}"' if tag else ""
+        cli_cmd = f"{exe_cmd} --bench --preset {preset}{tag_arg} --parallel"
+        win_task = f'schtasks /Create /TN "RelayBenchWatch" /TR "{cli_cmd}" /SC HOURLY /MO {interval_h} /F'
+        cron_cmd = f"0 */{interval_h} * * * {cli_cmd} >> ~/relaybench_watch.log 2>&1"
+        return {
+            "running": self._watch_running,
+            "enabled": str(st.get("watch_enabled", "0")) == "1",
+            "interval_hours": st.get("watch_interval_hours", "4"),
+            "tag": tag,
+            "preset": preset,
+            "last_run_at": int(float(st.get("watch_last_run_at", "0") or 0)),
+            "last_status": st.get("watch_last_status", ""),
+            "cli_cmd": cli_cmd,
+            "win_task_cmd": win_task,
+            "cron_cmd": cron_cmd,
+        }
 
     # ---------------- Init & Settings ----------------
 
@@ -178,6 +303,92 @@ class BridgeAPI:
             }
         return {"ok": False, "error": res.get("error", "Ping failed")}
 
+    def quick_ping_all(self, profile_ids: Optional[List[int]] = None) -> Dict[str, Any]:
+        """并发探活所有（或指定）站点，返回 {profile_id: result}"""
+        all_p = self.storage.list_profiles()
+        if profile_ids:
+            id_set = {int(x) for x in profile_ids}
+            targets = [p for p in all_p if p["id"] in id_set]
+        else:
+            targets = all_p
+        if not targets:
+            return {"ok": True, "results": {}}
+        results: Dict[str, Any] = {}
+
+        def _ping_one(p_meta: Dict[str, Any]) -> None:
+            pid = p_meta["id"]
+            if p_meta.get("key_status") == "placeholder":
+                results[str(pid)] = {"ok": False, "error": "No Key"}
+                return
+            results[str(pid)] = self.quick_ping_profile(pid)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(targets))) as ex:
+            list(ex.map(_ping_one, targets))
+        return {"ok": True, "results": results}
+
+    def detect_local_configs(self) -> Dict[str, Any]:
+        previews, raw = scan_local_configs()
+        with self._lock:
+            self._detected_cache = raw
+        return {"ok": True, "candidates": previews}
+
+    def import_detected_configs(self, indices: List[int]) -> Dict[str, Any]:
+        with self._lock:
+            pool = list(self._detected_cache)
+        imported = 0
+        for idx in indices:
+            i = int(idx)
+            if 0 <= i < len(pool):
+                item = pool[i]
+                self.storage.save_profile(
+                    {
+                        "name": item["name"],
+                        "protocol": item["protocol"],
+                        "base_url": item["base_url"],
+                        "api_key": item.get("api_key", ""),
+                        "model": item["model"],
+                        "tags": item.get("tags", "imported"),
+                        "allow_empty_key": bool(item.get("allow_empty_key")),
+                        "notes": f"Imported from {item.get('source', 'local')}",
+                    }
+                )
+                imported += 1
+        return {"ok": True, "imported": imported, "profiles": self.storage.list_profiles()}
+
+    def get_config_snippet(self, profile_id: int, target: str = "claude_code", include_secret: bool = False) -> Dict[str, Any]:
+        prof = self.storage.get_profile_with_secret(int(profile_id))
+        if not prof:
+            return {"ok": False, "error": "Station not found"}
+        snip = build_config_snippet(prof, target=target, include_secret=bool(include_secret))
+        return {"ok": True, **snip}
+
+    def get_station_trend(self, profile_id: Optional[int] = None, profile_name: str = "", limit: int = 30) -> Dict[str, Any]:
+        pts = self.storage.get_profile_trend(profile_id=profile_id, profile_name=profile_name, limit=int(limit or 30))
+        return {"ok": True, "points": pts}
+
+    def save_scorecard_png(self, data_url: str, default_name: str = "") -> Dict[str, Any]:
+        """桌面端原生保存前端绘制的 2x PNG 战报图"""
+        if not data_url or "," not in data_url:
+            return {"ok": False, "error": "Invalid PNG data"}
+        raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
+        fname = default_name or f"relaybench_scorecard_{time.strftime('%Y%m%d_%H%M%S')}.png"
+        if self._window and self.runtime_mode == "desktop":
+            try:
+                import webview
+                path = self._window.create_file_dialog(
+                    webview.FileDialog.SAVE,
+                    save_filename=fname,
+                    file_types=("PNG Image (*.png)", "All Files (*.*)"),
+                )
+                if not path:
+                    return {"ok": False, "error": "Cancelled"}
+                target = path[0] if isinstance(path, (list, tuple)) else path
+                Path(target).write_bytes(raw_bytes)
+                return {"ok": True, "path": str(target), "filename": fname}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+        return {"ok": True, "filename": fname, "path": ""}
+
     def fetch_profile_models(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         protocol = str(payload.get("protocol") or "openai_chat")
         base_url = str(payload.get("base_url") or "").strip()
@@ -249,59 +460,73 @@ class BridgeAPI:
             timeout_sec = float(st.get("timeout_sec", "90") or 90)
             scoring_cfg = self.storage.get_scoring_config()
             preset = str(options.get("preset") or "custom")
+            parallel = bool(options.get("parallel_stations", False)) and len(profile_ids) > 1
+
+            def _run_station(pid: int) -> None:
+                if self._bench_cancel.is_set():
+                    return
+                prof = self.storage.get_profile_with_secret(int(pid))
+                if not prof:
+                    _append_log(f"Skip missing station ID={pid}")
+                    return
+                with self._lock:
+                    self._bench_state["current_name"] = prof["name"] if not parallel else f"Parallel ({len(profile_ids)})"
+                out = run_benchmark(
+                    profile=prof,
+                    options=options,
+                    proxy_mode=proxy_mode,
+                    custom_proxy=custom_proxy,
+                    timeout_sec=timeout_sec,
+                    log=_append_log,
+                    cancel_event=self._bench_cancel,
+                    scoring_config=scoring_cfg,
+                )
+                if self._bench_cancel.is_set():
+                    with self._lock:
+                        self._bench_state["cancelled"] = True
+                    _append_log(f"Station [{prof['name']}] cancelled mid-flight; partial run discarded.")
+                    return
+                run_id = self.storage.save_run(
+                    batch_id=batch_id,
+                    profile_id=prof["id"],
+                    profile_name=prof["name"],
+                    protocol=prof["protocol"],
+                    model=prof["model"],
+                    preset=preset,
+                    proxy_mode=proxy_mode,
+                    summary=out["summary"],
+                    details=out["details"],
+                )
+                record = {
+                    "id": run_id,
+                    "batch_id": batch_id,
+                    "profile_id": prof["id"],
+                    "profile_name": prof["name"],
+                    "protocol": prof["protocol"],
+                    "model": prof["model"],
+                    "preset": preset,
+                    "proxy_mode": proxy_mode,
+                    "summary": out["summary"],
+                    "details": out["details"],
+                    "created_at": int(time.time()),
+                }
+                with self._lock:
+                    self._bench_state["results"].append(record)
+                    self._bench_state["progress"] = len(self._bench_state["results"])
+
             try:
-                for idx, pid in enumerate(profile_ids, start=1):
-                    if self._bench_cancel.is_set():
-                        _append_log("Benchmark batch aborted by user.")
-                        break
-                    prof = self.storage.get_profile_with_secret(int(pid))
-                    if not prof:
-                        _append_log(f"Skip missing station ID={pid}")
-                        continue
-                    with self._lock:
-                        self._bench_state["current_name"] = prof["name"]
-                    out = run_benchmark(
-                        profile=prof,
-                        options=options,
-                        proxy_mode=proxy_mode,
-                        custom_proxy=custom_proxy,
-                        timeout_sec=timeout_sec,
-                        log=_append_log,
-                        cancel_event=self._bench_cancel,
-                        scoring_config=scoring_cfg,
-                    )
-                    if self._bench_cancel.is_set():
-                        with self._lock:
-                            self._bench_state["cancelled"] = True
-                        _append_log(f"Station [{prof['name']}] cancelled mid-flight; partial run discarded.")
-                        break
-                    run_id = self.storage.save_run(
-                        batch_id=batch_id,
-                        profile_id=prof["id"],
-                        profile_name=prof["name"],
-                        protocol=prof["protocol"],
-                        model=prof["model"],
-                        preset=preset,
-                        proxy_mode=proxy_mode,
-                        summary=out["summary"],
-                        details=out["details"],
-                    )
-                    record = {
-                        "id": run_id,
-                        "batch_id": batch_id,
-                        "profile_id": prof["id"],
-                        "profile_name": prof["name"],
-                        "protocol": prof["protocol"],
-                        "model": prof["model"],
-                        "preset": preset,
-                        "proxy_mode": proxy_mode,
-                        "summary": out["summary"],
-                        "details": out["details"],
-                        "created_at": int(time.time()),
-                    }
-                    with self._lock:
-                        self._bench_state["results"].append(record)
-                        self._bench_state["progress"] = idx
+                if parallel:
+                    _append_log(f"Parallel mode enabled: running up to {min(4, len(profile_ids))} stations concurrently...")
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(profile_ids))) as ex:
+                        futs = [ex.submit(_run_station, int(pid)) for pid in profile_ids]
+                        for f in futs:
+                            f.result()
+                else:
+                    for pid in profile_ids:
+                        if self._bench_cancel.is_set():
+                            _append_log("Benchmark batch aborted by user.")
+                            break
+                        _run_station(int(pid))
                 _append_log("All stations completed and persisted to local SQLite.")
             except Exception as e:
                 with self._lock:
@@ -504,6 +729,14 @@ WEB_RPC_METHODS = {
     "import_profiles_json",
     "open_path",
     "quick_ping_profile",
+    "quick_ping_all",
+    "detect_local_configs",
+    "import_detected_configs",
+    "get_config_snippet",
+    "get_station_trend",
+    "save_scorecard_png",
+    "get_watch_status",
+    "trigger_watch_now",
     "fetch_profile_models",
     "start_benchmark",
     "stop_benchmark",
@@ -542,7 +775,7 @@ def run_web_server(api: BridgeAPI, host: str = "127.0.0.1", port: int = 8765, op
 
         def do_GET(self) -> None:
             if self.path == "/api/health":
-                self._send_json(200, {"ok": True, "mode": "web", "version": "1.2.0"})
+                self._send_json(200, {"ok": True, "mode": "web", "version": "1.4.0"})
                 return
             if self.path == "/" or self.path.startswith("/?"):
                 self.path = "/index.html"
@@ -610,17 +843,45 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind host for --web mode (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port for --web mode (default: 8765)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser in --web mode")
+    # Headless CLI benchmark flags
+    parser.add_argument("--bench", action="store_true", help="Run headless CLI benchmark and exit")
+    parser.add_argument("--tag", default="", help="Filter stations by tag in --bench mode")
+    parser.add_argument("--station", default="", help="Filter stations by name or model substring in --bench mode")
+    parser.add_argument("--preset", default="quick", choices=["quick", "standard", "deep"], help="Benchmark preset for --bench mode")
+    parser.add_argument("--lang", default="en", choices=["en", "zh-CN"], help="Output language for --bench mode")
+    parser.add_argument("--parallel", action="store_true", help="Run multiple stations in parallel in --bench mode")
+    parser.add_argument("--samples", type=int, default=None, help="Override speed test sample count (1-5) in --bench mode")
+    parser.add_argument("--json", dest="json_out", default="", help="Write JSON report path in --bench mode")
+    parser.add_argument("--md", dest="md_out", default="", help="Write Markdown report path in --bench mode")
+    parser.add_argument("--csv", dest="csv_out", default="", help="Write CSV report path in --bench mode")
     args, _ = parser.parse_known_args()
 
     storage = Storage()
+    if args.bench:
+        rc = run_cli_bench(
+            storage=storage,
+            tag=args.tag,
+            station=args.station,
+            preset=args.preset,
+            lang=args.lang,
+            parallel=args.parallel,
+            json_out=args.json_out,
+            md_out=args.md_out,
+            csv_out=args.csv_out,
+            speed_samples=args.samples,
+        )
+        sys.exit(rc)
+
     if args.web:
         api = BridgeAPI(storage, runtime_mode="web")
+        api.start_watch_daemon()
         run_web_server(api, host=args.host, port=args.port, open_browser=not args.no_browser)
         return
 
     import webview
 
     api = BridgeAPI(storage, runtime_mode="desktop")
+    api.start_watch_daemon()
     index_html = get_ui_dir() / "index.html"
     st = storage.get_settings()
     window = webview.create_window(

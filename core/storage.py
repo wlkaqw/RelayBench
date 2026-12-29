@@ -226,6 +226,12 @@ class Storage:
                 "workload_preset": "coding_agent",
                 "scoring_weights_json": json.dumps(DEFAULT_SCORING_WEIGHTS),
                 "traffic_mix_json": json.dumps(DEFAULT_TRAFFIC_MIX),
+                "watch_enabled": "0",
+                "watch_interval_hours": "4",
+                "watch_tag": "",
+                "watch_preset": "quick",
+                "watch_last_run_at": "0",
+                "watch_last_status": "",
             }
             for k, v in defaults.items():
                 conn.execute(
@@ -256,6 +262,12 @@ class Storage:
             "workload_preset",
             "scoring_weights_json",
             "traffic_mix_json",
+            "watch_enabled",
+            "watch_interval_hours",
+            "watch_tag",
+            "watch_preset",
+            "watch_last_run_at",
+            "watch_last_status",
         }
         with self._conn() as conn:
             for k, v in updates.items():
@@ -709,6 +721,55 @@ class Storage:
         with self._conn() as conn:
             conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
         return True
+
+    def get_profile_trend(
+        self,
+        profile_id: Optional[int] = None,
+        profile_name: str = "",
+        limit: int = 30,
+    ) -> List[Dict[str, Any]]:
+        """返回指定站点按时间正序排列的历史趋势点（用于白天/晚高峰折线图）"""
+        with self._conn() as conn:
+            if profile_id is not None:
+                rows = conn.execute(
+                    "SELECT id, profile_id, profile_name, model, preset, summary_json, created_at "
+                    "FROM runs WHERE profile_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+                    (int(profile_id), int(limit)),
+                ).fetchall()
+            elif profile_name:
+                rows = conn.execute(
+                    "SELECT id, profile_id, profile_name, model, preset, summary_json, created_at "
+                    "FROM runs WHERE profile_name = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+                    (profile_name, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, profile_id, profile_name, model, preset, summary_json, created_at "
+                    "FROM runs ORDER BY created_at DESC, id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+        points: List[Dict[str, Any]] = []
+        for r in reversed(rows):
+            s = json.loads(r["summary_json"])
+            cost = s.get("cost_estimate") or {}
+            points.append(
+                {
+                    "run_id": r["id"],
+                    "profile_id": r["profile_id"],
+                    "profile_name": r["profile_name"],
+                    "model": r["model"],
+                    "preset": r["preset"],
+                    "created_at": r["created_at"],
+                    "overall_score": s.get("overall_score"),
+                    "ttfb": s.get("ttfb"),
+                    "tps": s.get("tps"),
+                    "cache_avg_hit": s.get("cache_avg_hit"),
+                    "cache_status": s.get("cache_status", "SKIP"),
+                    "effective_100m": cost.get("effective_100m") if cost.get("has_price") else None,
+                    "currency": cost.get("currency", "RMB"),
+                }
+            )
+        return points
 
     # ---------------- Blind Tests & Custom Prompt Library ----------------
 

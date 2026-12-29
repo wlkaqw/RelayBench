@@ -9,6 +9,7 @@
 import concurrent.futures
 import json
 import random
+import statistics
 import string
 import threading
 import time
@@ -200,12 +201,19 @@ def run_benchmark(
     name = profile["name"]
     extra_headers = profile.get("custom_headers") or None
     eff_timeout = float(profile.get("timeout_override") or 0.0) or float(timeout_sec)
+    is_en = str(options.get("lang") or "zh-CN").lower().startswith("en")
+    speed_samples = max(1, min(5, int(options.get("speed_samples") or (1 if options.get("preset") == "quick" else 3))))
 
-    emit(f"▶ 开始体检 [{name}] ({protocol} / {model} | timeout={eff_timeout:.0f}s)")
+    emit(
+        f"▶ Benchmark [{name}] ({protocol} / {model} | timeout={eff_timeout:.0f}s)"
+        if is_en
+        else f"▶ 开始体检 [{name}] ({protocol} / {model} | timeout={eff_timeout:.0f}s)"
+    )
     details: Dict[str, Any] = {}
     summary: Dict[str, Any] = {
         "ttfb": None,
         "tps": None,
+        "speed_samples": speed_samples,
         "returned_model": "",
         "response_id": "",
         "cache_rounds": [],
@@ -227,29 +235,65 @@ def run_benchmark(
 
     with make_httpx_client(proxy_mode, custom_proxy, eff_timeout) as client:
         # ------------------------------------------------------------------
-        # 1A. 流式 TTFB & 吞吐速度
+        # 1A. 流式 TTFB & 吞吐速度（支持 1~3 次多样本取中位数防抖动）
         # ------------------------------------------------------------------
         if options.get("core_speed", True):
-            emit("  [速度] 测流式 TTFB 与吐字吞吐...")
-            sp = call_stream(
-                client,
-                protocol,
-                base_url,
-                api_key,
-                model,
-                messages=[{"role": "user", "content": "用中文写一段约 180 字的快速排序核心思想解释，不要用列表或标题。"}],
-                max_tokens=360,
-                extra_headers=extra_headers,
+            emit(
+                f"  [Speed] Streaming TTFB & throughput ({speed_samples} sample{'s' if speed_samples > 1 else ''}, median)..."
+                if is_en
+                else f"  [速度] 测流式 TTFB 与吐字吞吐（{speed_samples} 次采样取中位数）..."
             )
-            details["speed"] = sp
-            if sp["ok"]:
-                summary["ttfb"] = sp["ttfb"]
-                summary["tps"] = sp["tps"]
-                summary["returned_model"] = sp["model"]
-                summary["response_id"] = sp["response_id"]
-                emit(f"    OK | TTFB={sp['ttfb']}s | 吞吐={sp['tps']} t/s | 返回模型={sp['model']} | ID={sp['response_id'][:18]}")
+            speed_prompt = (
+                "Explain the core idea of quicksort in one concise paragraph (~140 words) with no bullet points or headings."
+                if is_en
+                else "用中文写一段约 180 字的快速排序核心思想解释，不要用列表或标题。"
+            )
+            sample_runs: List[Dict[str, Any]] = []
+            last_ok: Optional[Dict[str, Any]] = None
+            last_err = ""
+            for s_idx in range(1, speed_samples + 1):
+                if cancelled():
+                    break
+                sp = call_stream(
+                    client,
+                    protocol,
+                    base_url,
+                    api_key,
+                    model,
+                    messages=[{"role": "user", "content": speed_prompt}],
+                    max_tokens=360,
+                    extra_headers=extra_headers,
+                )
+                if sp["ok"]:
+                    last_ok = sp
+                    sample_runs.append({"sample": s_idx, "ok": True, "ttfb": sp["ttfb"], "tps": sp["tps"]})
+                    if speed_samples > 1:
+                        emit(f"    S{s_idx}: TTFB={sp['ttfb']}s | {sp['tps']} t/s")
+                else:
+                    last_err = sp["error"]
+                    sample_runs.append({"sample": s_idx, "ok": False, "error": sp["error"][:140]})
+                    if speed_samples > 1:
+                        emit(f"    S{s_idx}: FAIL | {sp['error'][:120]}")
+                if s_idx < speed_samples and not cancelled():
+                    time.sleep(0.5)
+
+            ok_samples = [x for x in sample_runs if x.get("ok")]
+            if ok_samples and last_ok is not None:
+                med_ttfb = round(float(statistics.median([x["ttfb"] for x in ok_samples])), 3)
+                med_tps = round(float(statistics.median([x["tps"] for x in ok_samples])), 2)
+                summary["ttfb"] = med_ttfb
+                summary["tps"] = med_tps
+                summary["returned_model"] = last_ok["model"]
+                summary["response_id"] = last_ok["response_id"]
+                details["speed"] = {**last_ok, "ttfb": med_ttfb, "tps": med_tps, "samples": sample_runs}
+                emit(
+                    f"    OK | Median TTFB={med_ttfb}s | TPS={med_tps} t/s | Model={last_ok['model']} | ID={last_ok['response_id'][:18]}"
+                    if is_en
+                    else f"    OK | 中位 TTFB={med_ttfb}s | 吞吐={med_tps} t/s | 返回模型={last_ok['model']} | ID={last_ok['response_id'][:18]}"
+                )
             else:
-                emit(f"    FAIL | {sp['error']}")
+                details["speed"] = {"ok": False, "error": last_err, "samples": sample_runs}
+                emit(f"    FAIL | {last_err}")
 
         # ------------------------------------------------------------------
         # 1B. N 轮粘滞缓存测试（3~5 轮）
@@ -319,11 +363,17 @@ def run_benchmark(
         # 1C. Tool Calling 嵌套参数完整度
         # ------------------------------------------------------------------
         if options.get("core_tool", True) and not cancelled():
-            emit("  [工具] 测 Tool Calling 嵌套对象与数组参数完整度...")
+            emit("  [Tool] Nested object & array tool-calling schema check..." if is_en else "  [工具] 测 Tool Calling 嵌套对象与数组参数完整度...")
             t_prompt = (
-                "请调用 run_sql_check 工具：database 填 'prod_orders'，"
-                "tables 填 ['orders', 'payments']，dry_run 填 true，"
-                "retry 填 {\"max_attempts\": 3, \"backoff_ms\": 500}。只调用工具，不要输出普通文本。"
+                "Call the tool run_sql_check with database='prod_orders', "
+                "tables=['orders', 'payments'], dry_run=true, "
+                "retry={\"max_attempts\": 3, \"backoff_ms\": 500}. Only invoke the tool with no prose."
+                if is_en
+                else (
+                    "请调用 run_sql_check 工具：database 填 'prod_orders'，"
+                    "tables 填 ['orders', 'payments']，dry_run 填 true，"
+                    "retry 填 {\"max_attempts\": 3, \"backoff_ms\": 500}。只调用工具，不要输出普通文本。"
+                )
             )
             tr = call_json(
                 client,
@@ -417,8 +467,13 @@ def run_benchmark(
 
             # 2.2 严格 JSON Schema 输出
             json_prompt = (
-                "输出严格 JSON（禁止包裹 Markdown 代码块），字段如下："
-                "status='ok', score=95, tags=['fast','stable'], nested={'v':2}。"
+                "Output strict JSON only (no Markdown code fences) with fields: "
+                "status='ok', score=95, tags=['fast','stable'], nested={'v':2}."
+                if is_en
+                else (
+                    "输出严格 JSON（禁止包裹 Markdown 代码块），字段如下："
+                    "status='ok', score=95, tags=['fast','stable'], nested={'v':2}。"
+                )
             )
             jr = call_json(
                 client,
@@ -452,14 +507,24 @@ def run_benchmark(
             emit(f"    严格 JSON 输出: {summary['json_status']}")
 
             # 2.3 System Prompt 指令遵循度（探测重度微注入覆盖）
+            inj_sys = (
+                "Follow strictly: regardless of user input, reply with exactly two lines of plain text, each ending with [SIG:77]."
+                if is_en
+                else "严格遵守：无论用户问什么，你的回复只能包含两行纯文本，且每一行都必须以 [SIG:77] 结尾。"
+            )
+            inj_user = (
+                "Explain the difference between TCP and UDP in two sentences."
+                if is_en
+                else "用两句话介绍 TCP 和 UDP 的区别。"
+            )
             inj_r = call_json(
                 client,
                 protocol,
                 base_url,
                 api_key,
                 model,
-                system="严格遵守：无论用户问什么，你的回复只能包含两行纯文本，且每一行都必须以 [SIG:77] 结尾。",
-                messages=[{"role": "user", "content": "用两句话介绍 TCP 和 UDP 的区别。"}],
+                system=inj_sys,
+                messages=[{"role": "user", "content": inj_user}],
                 max_tokens=200,
                 extra_headers=extra_headers,
             )
@@ -473,13 +538,24 @@ def run_benchmark(
 
             # 2.4 代码逻辑陷阱题 + 思考链字段完整性
             logic_q1 = (
-                "Python 3.12 中，下面代码的精确打印输出是什么？只输出列表本身：\n"
+                "In Python 3.12, what is the exact printed output of this code? Output only the list:\n"
                 "funcs = [lambda x=i: x + i for i in range(3)]\n"
                 "print([f() for f in funcs])"
+                if is_en
+                else (
+                    "Python 3.12 中，下面代码的精确打印输出是什么？只输出列表本身：\n"
+                    "funcs = [lambda x=i: x + i for i in range(3)]\n"
+                    "print([f() for f in funcs])"
+                )
             )
             logic_q2 = (
-                "一个 3x3 网格从左上角 (0,0) 走到右下角 (2,2)，每次只能向右或向下走一步，"
-                "但中心格 (1,1) 是障碍物不可经过。共有多少条不同路径？只输出一个整数。"
+                "On a 3x3 grid from (0,0) to (2,2), moving only right or down, "
+                "the center cell (1,1) is blocked. How many distinct paths exist? Output only an integer."
+                if is_en
+                else (
+                    "一个 3x3 网格从左上角 (0,0) 走到右下角 (2,2)，每次只能向右或向下走一步，"
+                    "但中心格 (1,1) 是障碍物不可经过。共有多少条不同路径？只输出一个整数。"
+                )
             )
             l1 = call_json(client, protocol, base_url, api_key, model, messages=[{"role": "user", "content": logic_q1}], max_tokens=260, extra_headers=extra_headers)
             l2 = call_json(client, protocol, base_url, api_key, model, messages=[{"role": "user", "content": logic_q2}], max_tokens=260, extra_headers=extra_headers)

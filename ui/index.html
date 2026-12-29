@@ -110,6 +110,8 @@
             <div id="profileTagFilterBar" class="tag-filter-bar hidden"></div>
           </div>
           <div class="inline-action">
+            <button type="button" id="pingAllBtn" class="btn-ghost-sm" data-i18n="btn_ping_all">⚡ 探活</button>
+            <button type="button" id="detectLocalBtn" class="btn-ghost-sm" data-i18n="btn_detect_local">探测本机</button>
             <button type="button" id="importProfilesBtn" class="btn-ghost-sm" data-i18n="btn_import_profiles">导入</button>
             <input type="file" id="importProfilesFileInput" accept=".json,application/json" class="hidden" />
             <button type="button" id="exportProfilesBtn" class="btn-ghost-sm" data-i18n="btn_export_profiles">导出</button>
@@ -125,7 +127,7 @@
                 <th data-i18n="th_station_url">站点 / 地址</th>
                 <th data-i18n="th_proto_model">协议 · 模型</th>
                 <th class="num" style="width:160px;" data-i18n="th_pricing">单价 / 1M</th>
-                <th class="num" style="width:196px;" data-i18n="th_actions">操作</th>
+                <th class="num" style="width:228px;" data-i18n="th_actions">操作</th>
               </tr>
             </thead>
             <tbody id="profilesTableBody"></tbody>
@@ -176,7 +178,10 @@
             <div id="modulesCompactSummary" class="compact-modules-summary mono"></div>
             <div class="module-checks hidden" id="moduleChecksPanel">
               <div class="module-grid">
-                <label class="chk-row" for="optSpeed"><input type="checkbox" id="optSpeed" checked /><span data-i18n="mod_speed">速度</span></label>
+                <div class="chk-row">
+                  <label class="chk-inline" for="optSpeed"><input type="checkbox" id="optSpeed" checked /><span data-i18n="mod_speed">速度</span></label>
+                  <label class="inline-mini-label" for="optSpeedSamples"><span data-i18n="opt_samples">样本</span><input id="optSpeedSamples" class="mini-num mono" type="number" min="1" max="5" value="1" /></label>
+                </div>
                 <div class="chk-row">
                   <label class="chk-inline" for="optCache"><input type="checkbox" id="optCache" checked /><span data-i18n="mod_cache">粘滞缓存</span></label>
                   <label class="inline-mini-label" for="optCacheRounds"><span data-i18n="mod_rounds">轮</span><input id="optCacheRounds" class="mini-num mono" type="number" min="2" max="7" value="3" /></label>
@@ -188,6 +193,7 @@
                 </div>
                 <label class="chk-row" for="optAudit"><input type="checkbox" id="optAudit" checked /><span data-i18n="mod_audit">防伪审计</span></label>
                 <label class="chk-row" for="optAgentic"><input type="checkbox" id="optAgentic" /><span data-i18n="mod_agentic">Agentic 闭环</span></label>
+                <label class="chk-row" for="optParallelStations"><input type="checkbox" id="optParallelStations" /><span data-i18n="opt_parallel">多站并行</span></label>
               </div>
               <fieldset class="needle-box">
                 <legend class="needle-title" data-i18n="mod_needle_title">长文捞针 (K)</legend>
@@ -211,6 +217,7 @@
                 <span class="sub-inline mono" id="benchPresetSummary"></span>
               </div>
               <div class="inline-action">
+                <button type="button" id="benchScorecardBtn" class="btn-ghost-sm" disabled data-i18n="btn_scorecard_png">战报图</button>
                 <select id="benchExportFmt" class="select-compact" aria-label="Export format">
                   <option value="md">MD</option>
                   <option value="csv">CSV</option>
@@ -344,12 +351,18 @@
 
         <div class="section-head history-head mt-14">
           <div class="inline-action filter-bar">
+            <div class="filter-pills" id="historyModePills" role="tablist">
+              <button type="button" class="pill-btn active" data-hmode="ledger" aria-selected="true" data-i18n="htab_ledger">账本</button>
+              <button type="button" class="pill-btn" data-hmode="trend" aria-selected="false" data-i18n="htab_trend">趋势图</button>
+              <button type="button" class="pill-btn" data-hmode="diff" aria-selected="false" data-i18n="htab_diff">对比 Diff</button>
+            </div>
             <label for="historyFilterInput" class="sr-only">Filter</label>
             <input id="historyFilterInput" type="text" data-i18n-placeholder="ph_history_filter" placeholder="搜站点或模型..." />
             <button type="button" id="refreshHistoryBtn" class="btn-outline" data-i18n="btn_filter">筛选</button>
             <button type="button" id="clearHistoryFilterBtn" class="btn-ghost-sm hidden" data-i18n="btn_clear">清空</button>
           </div>
           <div class="inline-action">
+            <button type="button" id="historyScorecardBtn" class="btn-ghost-sm" data-i18n="btn_scorecard_png">战报图</button>
             <select id="historyExportFmt" class="select-compact" aria-label="Export format">
               <option value="md">MD</option>
               <option value="csv">CSV</option>
@@ -359,7 +372,25 @@
           </div>
         </div>
 
-        <div class="workbench-split history-split">
+        <div id="historyTrendPanel" class="trend-panel hidden">
+          <div class="section-head">
+            <div class="inline-action">
+              <select id="trendStationSelect" class="select-compact" style="min-width:220px;"></select>
+              <span id="trendMetaSummary" class="mono sub-inline"></span>
+            </div>
+          </div>
+          <div id="trendSvgWrap" class="trend-svg-wrap"></div>
+        </div>
+
+        <div id="historyDiffPanel" class="diff-panel hidden">
+          <div class="field-row">
+            <div class="field"><label for="diffRunASelect">Run A</label><select id="diffRunASelect"></select></div>
+            <div class="field"><label for="diffRunBSelect">Run B</label><select id="diffRunBSelect"></select></div>
+          </div>
+          <div id="diffCompareBody" class="diff-grid mt-12"></div>
+        </div>
+
+        <div class="workbench-split history-split" id="historyLedgerSplit">
           <div class="workbench-master">
             <div class="table-wrap ruled-table-wrap">
               <table class="data-table compact-table history-table">
@@ -545,14 +576,64 @@
             </div>
           </div>
 
-          <!-- 子页签 3：数据与运行 -->
+          <!-- 子页签 3：数据与运行（含定时巡检与无头 CLI） -->
           <div class="settings-panel" id="stab-runtime">
             <h2 class="section-title" data-i18n="set_data_sec">运行环境与便携库</h2>
             <ul class="kv-list mt-12">
               <li><span class="kv-key" data-i18n="set_runtime_lbl">运行模式</span><span class="kv-val mono" id="setRuntimeInfo">-</span></li>
               <li><span class="kv-key" data-i18n="set_db_lbl">SQLite 路径</span><span class="kv-val mono" id="setDbPathInfo">-</span></li>
             </ul>
-            <div class="help-strip mono mt-14" data-i18n="set_web_tip">python app.py --web --port 8765</div>
+            <div class="help-strip mono mt-12" data-i18n="set_web_tip">python app.py --web --port 8765</div>
+
+            <div class="watch-card mt-16">
+              <div class="section-head">
+                <h3 class="section-title" data-i18n="watch_sec_title">定时巡检与无头 CLI</h3>
+                <div class="inline-action">
+                  <span id="watchStatusBadge" class="mono sub-inline">-</span>
+                  <button type="button" id="triggerWatchNowBtn" class="btn-outline" data-i18n="watch_run_now">立即跑一次</button>
+                  <button type="button" id="saveWatchBtn" class="btn-accent" data-i18n="watch_save_btn">保存巡检</button>
+                </div>
+              </div>
+              <div class="field-row four-col mt-12">
+                <div class="field">
+                  <label class="chk-inline" for="watchEnabledChk" style="margin-top:20px;">
+                    <input type="checkbox" id="watchEnabledChk" />
+                    <span data-i18n="watch_enable_lbl">后台定时自动巡检</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="watchIntervalSelect" data-i18n="watch_interval_lbl">间隔(小时)</label>
+                  <select id="watchIntervalSelect">
+                    <option value="1">1h</option>
+                    <option value="2">2h</option>
+                    <option value="4" selected>4h</option>
+                    <option value="6">6h</option>
+                    <option value="12">12h</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="watchTagInput" data-i18n="watch_tag_lbl">限定标签</label>
+                  <input id="watchTagInput" type="text" placeholder="prod (empty=all)" />
+                </div>
+                <div class="field">
+                  <label for="watchPresetSelect" data-i18n="watch_preset_lbl">档位</label>
+                  <select id="watchPresetSelect">
+                    <option value="quick">Quick</option>
+                    <option value="standard">Standard</option>
+                    <option value="deep">Deep</option>
+                  </select>
+                </div>
+              </div>
+              <div class="code-copy-box mt-12">
+                <div class="code-copy-head"><span class="mono">CLI (--bench)</span><button type="button" class="btn-ghost-sm" data-copy-el="watchCliCmd">Copy</button></div>
+                <code id="watchCliCmd" class="mono"></code>
+              </div>
+              <div class="code-copy-box mt-12">
+                <div class="code-copy-head"><span class="mono">Windows Task Scheduler / Linux Cron</span><div class="inline-action"><button type="button" class="btn-ghost-sm" data-copy-el="watchWinCmd">Copy Win</button><button type="button" class="btn-ghost-sm" data-copy-el="watchCronCmd">Copy Cron</button></div></div>
+                <code id="watchWinCmd" class="mono"></code>
+                <code id="watchCronCmd" class="mono hidden"></code>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -636,6 +717,16 @@
         <input id="pfTags" type="text" placeholder="Primary, Coding, Local" />
       </div>
       <div class="divider-label" data-i18n="lbl_pf_pricing_div">单价 / 1M</div>
+      <div class="price-helper-strip">
+        <select id="pfPriceRefSelect" class="select-compact" aria-label="Official Reference Price"></select>
+        <input id="pfPriceMult" class="mini-num mono" type="number" step="0.05" min="0.05" max="10" value="1" title="Relay multiplier" />
+        <select id="pfPriceModeSelect" class="select-compact">
+          <option value="usd">USD</option>
+          <option value="rmb_fx">RMB (FX)</option>
+          <option value="rmb_1to1">RMB (1:1)</option>
+        </select>
+        <button type="button" id="applyRefPriceBtn" class="btn-ghost-sm">填价</button>
+      </div>
       <div class="field-row four-col">
         <div class="field"><label for="pfPriceIn" data-i18n="lbl_price_in">输入</label><input id="pfPriceIn" class="mono" type="number" min="0" step="0.001" placeholder="0.64" /></div>
         <div class="field"><label for="pfPriceOut" data-i18n="lbl_price_out">输出</label><input id="pfPriceOut" class="mono" type="number" min="0" step="0.001" placeholder="3.20" /></div>
@@ -658,8 +749,52 @@
     </form>
   </aside>
 
+  <!-- 一键导出客户端配置片段弹窗（Claude Code / Codex / .env） -->
+  <div id="configModalBackdrop" class="modal-backdrop hidden" aria-hidden="true"></div>
+  <div id="configModal" class="modal-box hidden" role="dialog" aria-modal="true" aria-label="Export Config Snippet">
+    <div class="drawer-head">
+      <h2 id="configModalTitle">导出配置片段</h2>
+      <button type="button" id="closeConfigModalBtn" class="btn-ghost-sm" data-i18n="btn_close">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div class="section-head">
+        <div class="filter-pills" id="configTargetPills">
+          <button type="button" class="pill-btn active" data-target="claude_code">Claude Code</button>
+          <button type="button" class="pill-btn" data-target="codex">Codex</button>
+          <button type="button" class="pill-btn" data-target="openai_env">.env</button>
+        </div>
+        <label class="chk-inline" for="configIncludeSecretChk">
+          <input type="checkbox" id="configIncludeSecretChk" />
+          <span class="sub-inline">填入真实 Key</span>
+        </label>
+      </div>
+      <div class="sub-meta mono mt-12" id="configFilenameHint">~/.claude/settings.json</div>
+      <pre id="configSnippetPre" class="log-terminal mt-12" style="max-height:260px;"></pre>
+      <div class="drawer-foot">
+        <button type="button" id="copyConfigSnippetBtn" class="btn-accent">复制配置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 探测本机配置弹窗 -->
+  <div id="detectModalBackdrop" class="modal-backdrop hidden" aria-hidden="true"></div>
+  <div id="detectModal" class="modal-box hidden" role="dialog" aria-modal="true" aria-label="Detect Local Configs">
+    <div class="drawer-head">
+      <h2>本机配置探测（Claude Code / Codex / .env）</h2>
+      <button type="button" id="closeDetectModalBtn" class="btn-ghost-sm" data-i18n="btn_close">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div id="detectCandidatesList" class="detect-list"></div>
+      <div class="drawer-foot">
+        <button type="button" id="importDetectedBtn" class="btn-accent" disabled>导入选中站点</button>
+      </div>
+    </div>
+  </div>
+
   <script src="i18n.js"></script>
   <script src="themes.js"></script>
+  <script src="pricing.js"></script>
+  <script src="scorecard.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

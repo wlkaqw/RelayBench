@@ -48,11 +48,11 @@ Cheap LLM API relays often look attractive on list price, yet silently degrade r
 
 | Module | What It Tests & Delivers |
 |---|---|
-| **01 · Stations & Models** | Clean 5-column scannable table with hover-reveal row actions; **1-click Quick Ping** (live streaming TTFB latency readout) & **click-to-copy** model ID / Base URL; four native protocols (`OpenAI Chat`, `OpenAI Responses`, `Anthropic Messages`, `Gemini Native`); **11 one-click provider & local templates** (`OpenAI` … `Ollama`, `LM Studio`, `vLLM`) with **local no-key support**; station tags, per-station **Custom Headers JSON & timeout overrides**, `/v1/models` fetch, DPAPI encryption, and **sanitized JSON import/export**. |
-| **02 · Benchmark Workbench** | Guided `1 → 2 → 3` flow with pre-run token & multi-currency cost estimator; tag-based quick selection; streaming TTFB & throughput (`t/s`); 3–7 turn sticky prompt-cache decay curve + **real effective cost per 100M tokens**; nested Tool Calling & concurrent stress test; anti-spoofing audit; tiered needle-in-a-haystack (`16K–128K`); 2-turn agentic tool loop; permanent **Oscilloscope Inspector** with **`↑ / ↓` keyboard row stepping** & animated spring bars; live safe abort. |
+| **01 · Stations & Models** | Clean 5-column scannable table with hover-reveal row actions; **⚡ Ping All** concurrent health check & **1-click Quick Ping**; **Official Pricing × Relay Multiplier** auto-fill (`USD / RMB FX / 1:1`); **Auto-Detect Local Configs** (`~/.claude/settings.json`, `~/.codex/config.toml`, `.env`); **1-click Export Config Snippet** (`Claude Code` / `Codex` / `.env`, masked by default); **11 provider & local no-key templates**; tags, Custom Headers JSON, DPAPI encryption, and sanitized JSON import/export. |
+| **02 · Benchmark Workbench** | Guided `1 → 2 → 3` flow with pre-run token & multi-currency cost estimator; **multi-sample median speed test (1–5 samples)** & **bilingual EN/ZH test prompts**; **parallel multi-station execution**; 3–7 turn sticky prompt-cache decay curve + **real effective cost per 100M tokens**; nested Tool Calling, concurrency, anti-spoofing audit, `16K–128K` needle-in-a-haystack, 2-turn agentic loop; permanent **Oscilloscope Inspector** (`↑ / ↓` stepping); **2x HiDPI Editorial Scorecard PNG** export. |
 | **03 · Blind A/B Arena** | 4 native **bilingual (EN/ZH)** high-signal engineering prompts + **personal saved prompt library**; blind mask randomly swaps A/B and hides provider names until vote; auto speed-delta badges; winner highlight sweep; safe Markdown & code-block rendering; tie support and cumulative win-rate archive. |
-| **04 · History & Audit Ledger** | Portable local SQLite database (`data/relaybench.db`); animated KPI readout band with Cache Anomaly counter; filter by station **or** model name; **`↑ / ↓` keyboard stepping** & multi-column sorting with **multi-currency FX (`RMB / USD / EUR / JPY`)**; permanent Audit Inspector; **multi-format export (`Markdown / CSV for Excel / JSON`)**. |
-| **05 · Themes, Settings & `Ctrl+K`** | Organized into **3 clean tabs** (`Appearance & Themes` / `Scoring & FX` / `Data & Runtime`); **`Ctrl+K` Global Command Palette** (jump views, switch themes/light-dark/EN-ZH, search stations); **5 curated themes** + **Custom Theme Engine**; instant **`EN / 简体中文`** switching; **4 workload presets** + custom 6-dimension weights & 100M-token traffic mix. |
+| **04 · History, Trend & Diff** | Portable local SQLite database (`data/relaybench.db`); animated KPI readout band with Cache Anomaly counter; **Station Time-Series Trend SVG** (Score & Sticky Cache% across daytime vs. peak hours); **Side-by-Side A/B Run Diff**; `↑ / ↓` keyboard stepping & multi-currency FX (`RMB / USD / EUR / JPY`); **2x Scorecard PNG** + **Markdown / CSV / JSON** exports. |
+| **05 · Themes, Watch & CLI** | **3 clean tabs** (`Appearance & Themes` / `Scoring & FX` / `Data & Runtime`); **`Ctrl+K` Command Palette**; **5 curated themes** + **Custom Theme Engine**; instant **`EN / 简体中文`** switching; **Dual-Track Scheduled Watch** (built-in background interval watcher + 1-click Windows `schtasks` / Linux `cron` command generator) & **Headless CLI Mode** (`python app.py --bench --tag prod --parallel --json out.json`). |
 
 ### Scoring & Effective Cost Methodology
 
@@ -83,6 +83,9 @@ python app.py
 
 # Or launch Cross-Platform Browser Web Mode (works on macOS / Linux / SSH / any browser)
 python app.py --web --port 8765
+
+# Or run Headless CLI Benchmark (CI / cron / Windows Task Scheduler)
+python app.py --bench --tag prod --preset standard --parallel --json report.json --md report.md
 ```
 
 ### Build Standalone `.exe`
