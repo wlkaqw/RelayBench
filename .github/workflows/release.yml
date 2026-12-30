@@ -26,7 +26,7 @@ jobs:
             label: Windows x64
             artifact_name: RelayBench-windows-x64.exe
             platform: windows
-          - os: macos-15
+          - os: macos-latest
             label: macOS Apple Silicon (arm64)
             artifact_name: RelayBench-macos-arm64.zip
             platform: macos
